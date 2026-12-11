@@ -1,0 +1,9 @@
+# DuoPlay — never commit keys or build output.
+local.properties
+*.jks
+*.keystore
+/build/
+/app/build/
+.gradle/
+*.iml
+.DS_Store

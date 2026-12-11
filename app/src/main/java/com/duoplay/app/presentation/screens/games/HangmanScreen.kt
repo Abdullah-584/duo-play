@@ -1,0 +1,396 @@
+package com.duoplay.app.presentation.screens.games
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.duoplay.app.domain.engine.HangmanEngine
+import com.duoplay.app.domain.engine.HangmanGuess
+import com.duoplay.app.domain.engine.HangmanSetup
+import com.duoplay.app.domain.model.GameMode
+import com.duoplay.app.domain.model.GameType
+import com.duoplay.app.domain.model.MatchRecord
+import com.duoplay.app.domain.model.PlayerId
+import com.duoplay.app.presentation.viewmodel.GameViewModel
+import java.util.UUID
+
+/**
+ * Hangman Duel, 5 rounds. Players take turns guessing letters. The player
+ * who reveals the final letter wins the round; if the gallows fills up
+ * (6 wrong guesses) the other player wins the round.
+ */
+@Composable
+fun HangmanScreen(
+    mode: GameMode,
+    onExit: () -> Unit,
+    viewModel: GameViewModel = hiltViewModel(),
+) {
+    val session = viewModel.session
+    val engine = remember { HangmanEngine() }
+    val onlineConfigured by viewModel.onlineConfigured.collectAsState()
+    var effectiveMode by remember { mutableStateOf(mode) }
+    var state by remember { mutableStateOf(engine.newGame(random = kotlin.random.Random.Default)) }
+    var round by remember { mutableStateOf(1) }
+    var scoreOne by remember { mutableStateOf(0) }
+    var scoreTwo by remember { mutableStateOf(0) }
+    var roundOver by remember { mutableStateOf(false) }
+    var roundWinner by remember { mutableStateOf<PlayerId?>(null) }
+    var message by remember { mutableStateOf("") }
+
+    val duelOver = round > 5
+    val winner: PlayerId? = when {
+        !duelOver -> null
+        scoreOne > scoreTwo -> PlayerId.ONE
+        scoreTwo > scoreOne -> PlayerId.TWO
+        else -> null
+    }
+    val guesser = if (round % 2 == 1) PlayerId.ONE else PlayerId.TWO
+
+    // Live online play: 5 rounds, roles swap per round — the setter
+    // for round r is player ONE when r is even, player TWO when r is
+    // odd. The setter sends a setup as the first move of the round,
+    // `{"type":"setup","round":0,"word":"apple"}`, and the guesser
+    // sends one guess per letter,
+    // `{"type":"guess","player":"TWO","round":0,"letter":"a"}`. The
+    // guesser's screen never displays the word, only the masked word.
+    // The shared scores are rebuilt from scratch on every onlineMoves
+    // change by replaying the whole ordered move list through
+    // engine.replayDuel — never folded onto current state, so a
+    // re-delivered guess can never count twice. A round ends on a
+    // solve (guesser scores) or a full gallows (setter scores).
+    val onlineMoves by viewModel.onlineMoves.collectAsState()
+    val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
+    var onlineSetupSentRounds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    val onlineSetups = remember(onlineMoves) {
+        onlineMoves.mapNotNull { engine.setupFromJson(it.moveJson) }
+    }
+    val onlineGuesses = remember(onlineMoves) {
+        onlineMoves.mapNotNull { engine.moveFromJson(it.moveJson) }
+    }
+    val onlineReplay = remember(onlineSetups, onlineGuesses) {
+        engine.replayDuel(onlineSetups, onlineGuesses)
+    }
+    val onlineScoreOne = onlineReplay.scoreOne
+    val onlineScoreTwo = onlineReplay.scoreTwo
+    val onlineDuelOver = onlineReplay.duelOver
+    val onlineWinner: PlayerId? = when {
+        !onlineDuelOver -> null
+        onlineScoreOne > onlineScoreTwo -> PlayerId.ONE
+        onlineScoreTwo > onlineScoreOne -> PlayerId.TWO
+        else -> null
+    }
+    // The round in play: the first round that is not over yet.
+    val onlineCurrentRound: Int? = (0 until 5).firstOrNull { r ->
+        onlineReplay.rounds[r]?.roundOver != true
+    }
+    val onlineCurrentReplay = onlineCurrentRound?.let { onlineReplay.rounds[it] }
+    val onlineCurrentState = onlineCurrentReplay?.state
+    val onlineSetter = onlineCurrentRound?.let { engine.setterForRound(it) }
+    val onlineGuesser = onlineCurrentRound?.let { engine.guesserForRound(it) }
+    val onlineCurrentRoundOver = onlineCurrentReplay?.roundOver == true
+
+    fun onlineRecord(): MatchRecord = MatchRecord(
+        id = UUID.randomUUID().toString(),
+        pairId = "local",
+        gameType = GameType.HANGMAN_DUEL,
+        winnerId = null,
+        scoreOne = 0,
+        scoreTwo = 0,
+        playedAtEpochMs = System.currentTimeMillis(),
+        mode = GameMode.ONLINE,
+    )
+
+    fun startOnlineMatch() {
+        val record = onlineRecord()
+        onlineSetupSentRounds = emptySet()
+        viewModel.setOnlineTurnMode(true)
+        viewModel.startOnlineMatch(record)
+    }
+
+    // Starting or leaving online mode starts or stops the live match.
+    // Simultaneous mode is selected before the match starts so moves
+    // are accepted in sequence order regardless of player. A rematch
+    // starts a fresh online match with a new match id.
+    LaunchedEffect(effectiveMode) {
+        if (effectiveMode == GameMode.ONLINE) {
+            startOnlineMatch()
+        } else {
+            viewModel.stopOnlineMatch()
+        }
+    }
+
+    // Record the shared result only once the replayed duel is over on
+    // this device, so a device never records a result its partner has
+    // not reached.
+    LaunchedEffect(onlineDuelOver) {
+        if (effectiveMode == GameMode.ONLINE && onlineDuelOver) {
+            viewModel.recordMatch(onlineWinner, onlineScoreOne, onlineScoreTwo)
+        }
+    }
+
+    // The setter picks a secret word for the current round. The word
+    // is never shown on either screen while the round is in play, so
+    // it stays secret on one shared phone too.
+    fun pickOnlineWord() {
+        val roundIndex = onlineCurrentRound ?: return
+        if (roundIndex in onlineSetupSentRounds) return
+        if (onlineReplay.rounds.containsKey(roundIndex)) return
+        val setter = engine.setterForRound(roundIndex)
+        if (onlineConfigured && onlineSlot != setter) return
+        val word = engine.wordBank.random(kotlin.random.Random.Default)
+        onlineSetupSentRounds = onlineSetupSentRounds + roundIndex
+        viewModel.sendOnlineMove(
+            engine.setupToJson(HangmanSetup(roundIndex, word)),
+            viewModel.nextOnlineSequence(),
+            setter,
+        )
+    }
+
+    // Declared before the bot effect below, which calls it.
+    fun guessLetter(letter: Char) {
+        if (effectiveMode == GameMode.ONLINE) {
+            val roundIndex = onlineCurrentRound ?: return
+            val currentState = onlineCurrentState ?: return
+            if (onlineCurrentRoundOver || onlineDuelOver) return
+            val roundGuesser = engine.guesserForRound(roundIndex)
+            if (onlineConfigured && onlineSlot != roundGuesser) return
+            if (letter.lowercaseChar() in currentState.guessed) return
+            viewModel.sendOnlineMove(
+                engine.moveToJson(HangmanGuess(roundGuesser, roundIndex, letter)),
+                viewModel.nextOnlineSequence(),
+                roundGuesser,
+            )
+            return
+        }
+        if (roundOver || duelOver) return
+        if (letter in state.guessed) {
+            message = "Already guessed $letter."
+            return
+        }
+        val before = state.wrongGuesses
+        state = engine.guess(state, letter)
+        val correct = state.wrongGuesses == before
+        if (engine.isWon(state)) {
+            roundWinner = guesser
+            if (guesser == PlayerId.ONE) scoreOne++ else scoreTwo++
+            message = "Word solved. The word was ${state.word}."
+            roundOver = true
+        } else if (engine.isLost(state)) {
+            roundWinner = guesser.other()
+            if (guesser.other() == PlayerId.ONE) scoreOne++ else scoreTwo++
+            message = "Out of guesses. The word was ${state.word}."
+            roundOver = true
+        } else {
+            message = if (correct) "$letter is in the word." else "$letter is not in the word."
+        }
+    }
+
+    // Bot guesses on its rounds. State is a key so the bot keeps guessing
+    // after each of its letters until the round ends.
+    LaunchedEffect(guesser, round, effectiveMode, state) {
+        if (effectiveMode == GameMode.BOT && guesser == PlayerId.TWO && !roundOver && !duelOver) {
+            kotlinx.coroutines.delay(800)
+            val pick = engine.botMove(state, session.difficulty, kotlin.random.Random.Default)
+                ?: return@LaunchedEffect
+            guessLetter(pick)
+        }
+    }
+
+    LaunchedEffect(duelOver) {
+        if (duelOver) {
+            viewModel.recordMatch(winner, scoreOne, scoreTwo)
+        }
+    }
+
+    fun nextRound() {
+        round++
+        state = engine.newGame(random = kotlin.random.Random.Default)
+        roundOver = false
+        roundWinner = null
+        message = ""
+    }
+
+    fun reset() {
+        if (effectiveMode == GameMode.ONLINE) {
+            viewModel.resetRecorded()
+            message = ""
+            startOnlineMatch()
+            return
+        }
+        round = 1
+        scoreOne = 0
+        scoreTwo = 0
+        state = engine.newGame(random = kotlin.random.Random.Default)
+        roundOver = false
+        roundWinner = null
+        message = ""
+        viewModel.resetRecorded()
+    }
+
+    val displayScoreOne = if (effectiveMode == GameMode.ONLINE) onlineScoreOne else scoreOne
+    val displayScoreTwo = if (effectiveMode == GameMode.ONLINE) onlineScoreTwo else scoreTwo
+    val displayDuelOver = if (effectiveMode == GameMode.ONLINE) onlineDuelOver else duelOver
+    val displayWinner = if (effectiveMode == GameMode.ONLINE) onlineWinner else winner
+    val displayRound = if (effectiveMode == GameMode.ONLINE) (onlineCurrentRound ?: 4) + 1 else round
+    val displayRoundOver = if (effectiveMode == GameMode.ONLINE) onlineCurrentRoundOver else roundOver
+
+    // In Supabase mode this device waits for its partner when it is
+    // the guesser and no word has been picked yet, or when it is the
+    // setter and the guesser has not guessed yet.
+    val onlineWaitingForPartner = effectiveMode == GameMode.ONLINE && onlineConfigured &&
+        !onlineDuelOver && onlineCurrentRound != null &&
+        ((onlineSlot == onlineGuesser && onlineCurrentState == null) ||
+            (onlineSlot == onlineSetter && onlineCurrentState != null && onlineCurrentState.guessed.isEmpty()))
+
+    val onlineMessage = when {
+        effectiveMode != GameMode.ONLINE -> message
+        onlineDuelOver -> ""
+        onlineCurrentState == null && (!onlineConfigured || onlineSlot == onlineSetter) -> "Pick a secret word for your partner."
+        onlineCurrentState == null -> "Waiting for your partner to pick a word."
+        onlineCurrentRoundOver -> "Round over. The word was ${onlineCurrentReplay?.word?.uppercase()}."
+        else -> ""
+    }
+
+    val turnText = when {
+        effectiveMode == GameMode.ONLINE && onlineDuelOver -> "Duel finished"
+        effectiveMode == GameMode.ONLINE && onlineCurrentState == null ->
+            "Round $displayRound of 5. Waiting for your partner to pick a word."
+        effectiveMode == GameMode.ONLINE && onlineCurrentState != null ->
+            "Round $displayRound of 5. ${if (onlineGuesser == PlayerId.ONE) "Player One" else "Player Two"} guesses a letter. " +
+                "Wrong: ${onlineCurrentState.wrongGuesses}/${onlineCurrentState.maxWrong}"
+        duelOver -> "Duel finished"
+        roundOver -> "Round $round done."
+        else -> "Round $round of 5. ${if (guesser == PlayerId.ONE) "Player One" else "Player Two"} guesses a letter. Wrong: ${state.wrongGuesses}/${state.maxWrong}"
+    }
+
+    GameScreenScaffold(
+        title = "Hangman Duel",
+        scoreOne = displayScoreOne,
+        scoreTwo = displayScoreTwo,
+        turnText = turnText,
+        mode = effectiveMode,
+        onlineConfigured = onlineConfigured,
+        isPartnerTurn = onlineWaitingForPartner,
+        onPlayLocalInstead = { effectiveMode = GameMode.LOCAL },
+        onBack = onExit,
+        onRematch = { reset() },
+        onHome = onExit,
+    ) {
+        if (effectiveMode == GameMode.ONLINE && onlineDuelOver) {
+            Text(
+                text = "Duel finished. Rounds: Player One $onlineScoreOne - $onlineScoreTwo Player Two.",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        } else if (effectiveMode == GameMode.ONLINE && onlineCurrentState == null) {
+            Text(
+                text = if (onlineConfigured && onlineSlot != onlineSetter) {
+                    "Waiting for your partner to pick a word."
+                } else {
+                    "Round $displayRound of 5. Pick a secret word for your partner to guess."
+                },
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(
+                onClick = { pickOnlineWord() },
+                enabled = !onlineConfigured || onlineSlot == onlineSetter,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Pick a secret word")
+            }
+        } else {
+            Text(
+                text = if (effectiveMode == GameMode.ONLINE) {
+                    onlineCurrentState?.let { engine.maskedWord(it) }.orEmpty()
+                } else {
+                    engine.maskedWord(state)
+                },
+                style = MaterialTheme.typography.headlineLarge,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (effectiveMode == GameMode.ONLINE) {
+                    "Wrong guesses: ${onlineCurrentState?.wrongGuesses ?: 0} of ${onlineCurrentState?.maxWrong ?: 6}"
+                } else {
+                    "Wrong guesses: ${state.wrongGuesses} of ${state.maxWrong}"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                text = if (effectiveMode == GameMode.ONLINE) {
+                    "Guessed: ${onlineCurrentState?.guessed?.sorted()?.joinToString(" ").orEmpty()}"
+                } else {
+                    "Guessed: ${state.guessed.sorted().joinToString(" ")}"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        val alphabet = ('A'..'Z').toList()
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            alphabet.chunked(7).forEach { row ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    row.forEach { letter ->
+                        Button(
+                            onClick = { guessLetter(letter) },
+                            enabled = if (effectiveMode == GameMode.ONLINE) {
+                                onlineCurrentState != null && !displayRoundOver && !displayDuelOver &&
+                                    letter.lowercaseChar() !in (onlineCurrentState?.guessed ?: emptySet()) &&
+                                    (!onlineConfigured || onlineSlot == onlineGuesser)
+                            } else {
+                                !roundOver && !duelOver && letter.lowercaseChar() !in state.guessed &&
+                                    !(effectiveMode == GameMode.BOT && guesser == PlayerId.TWO)
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(letter.toString())
+                        }
+                    }
+                }
+            }
+        }
+        if (onlineMessage.isNotBlank()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(text = onlineMessage, style = MaterialTheme.typography.bodyMedium)
+        } else if (message.isNotBlank()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(text = message, style = MaterialTheme.typography.bodyMedium)
+        }
+        if (roundOver && !duelOver && effectiveMode != GameMode.ONLINE) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(onClick = { nextRound() }, modifier = Modifier.fillMaxWidth()) {
+                Text("Next round")
+            }
+        }
+        if (displayDuelOver) {
+            EndGameDialog(
+                title = when (displayWinner) {
+                    PlayerId.ONE -> "Player One wins"
+                    PlayerId.TWO -> if (effectiveMode == GameMode.BOT) "Bot wins" else "Player Two wins"
+                    null -> "Draw"
+                },
+                subtitle = "Rounds: Player One $displayScoreOne - $displayScoreTwo Player Two.",
+                onRematch = { reset() },
+                onHome = onExit,
+            )
+        }
+    }
+}

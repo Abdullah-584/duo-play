@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Window theme only: the app UI is pure Compose (DuoPlayTheme in Theme.kt
+         sets all colours). The old parent was a Material Components (MDC) XML
+         style, not a Compose style — androidx.compose.material3 has no XML
+         resources. This project never declared the MDC library; the old theme
+         only linked before because some transitive dependency used to pull MDC
+         in by accident, and the v1.2 toolchain upgrade removed that accidental
+         pull, so resource linking failed (parent style and its colour attrs
+         not found). The framework parent below always exists, needs no
+         dependency, and the removed colour items did nothing in a Compose
+         app anyway. -->
+    <style name="Theme.DuoPlay" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

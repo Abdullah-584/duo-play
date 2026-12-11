@@ -1,0 +1,265 @@
+package com.duoplay.app.presentation.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.duoplay.app.domain.engine.StreakRestoreEngine
+import com.duoplay.app.presentation.viewmodel.HeartsViewModel
+import com.duoplay.app.presentation.viewmodel.HomeViewModel
+import com.duoplay.app.presentation.viewmodel.SettingsViewModel
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.TextStyle
+import java.util.Locale
+
+/**
+ * Calendar month view drawn in code. Played days are derived from the real
+ * streak data: the current streak counts back from the last played date.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StreakScreen(
+    onBack: () -> Unit,
+    homeViewModel: HomeViewModel = hiltViewModel(),
+    settingsViewModel: SettingsViewModel = hiltViewModel(),
+    heartsViewModel: HeartsViewModel = hiltViewModel(),
+) {
+    val homeState by homeViewModel.state.collectAsState()
+    val heartsState by heartsViewModel.state.collectAsState()
+    val reminder8pm by settingsViewModel.reminder8pm.collectAsState()
+    val streak = homeState.streak
+    val today = LocalDate.now()
+    val month = YearMonth.from(today)
+    val firstDay = month.atDay(1)
+    // Monday-first offset: DayOfWeek value 1 (Mon) .. 7 (Sun)
+    val offset = firstDay.dayOfWeek.value - 1
+    val daysInMonth = month.lengthOfMonth()
+    val lastPlayed = streak?.lastPlayedDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    val playedDays = mutableSetOf<LocalDate>()
+    if (lastPlayed != null && streak != null && streak.currentDays > 0) {
+        for (i in 0 until streak.currentDays) {
+            playedDays.add(lastPlayed.minusDays(i.toLong()))
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Streak") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Card(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(text = "${streak?.currentDays ?: 0}", style = MaterialTheme.typography.headlineLarge)
+                        Text(text = "Current streak (days)", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                Card(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(text = "${streak?.longestDays ?: 0}", style = MaterialTheme.typography.headlineLarge)
+                        Text(text = "Longest streak (days)", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Streak freezes left: ${streak?.freezesLeft ?: 0}",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = "A freeze saves your streak if you miss a day.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            val restoreCheck = StreakRestoreEngine.eligibility(
+                streak?.lastPlayedDate,
+                today.toString(),
+                streak?.currentDays ?: 0,
+                heartsState.restoresUsed,
+            )
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Restore your streak",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Your hearts: ${heartsState.balance}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (restoreCheck.eligible) {
+                        Text(
+                            text = "Restore your streak from the missed day. Your streak continues from that day.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(onClick = { heartsViewModel.restoreStreak() }) {
+                            Text("Restore for ${restoreCheck.cost ?: 0} hearts")
+                        }
+                    } else {
+                        Text(
+                            text = restoreCheck.reason ?: "Your streak cannot be restored.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    heartsState.message?.let { message ->
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = message,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            TextButton(onClick = { heartsViewModel.clearMessage() }) {
+                                Text("Dismiss")
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+            Text(
+                text = "${month.month.getDisplayName(TextStyle.FULL, Locale.getDefault())} ${month.year}",
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun").forEach { day ->
+                    Text(
+                        text = day,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            val cells = mutableListOf<LocalDate?>()
+            repeat(offset) { cells.add(null) }
+            for (day in 1..daysInMonth) cells.add(month.atDay(day))
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(7),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(320.dp),
+                userScrollEnabled = false,
+            ) {
+                items(cells) { date ->
+                    Box(
+                        modifier = Modifier
+                            .padding(2.dp)
+                            .size(40.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (date != null) {
+                            val played = date in playedDays
+                            val isToday = date == today
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            played -> MaterialTheme.colorScheme.primary
+                                            isToday -> MaterialTheme.colorScheme.secondaryContainer
+                                            else -> MaterialTheme.colorScheme.surfaceVariant
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = date.dayOfMonth.toString(),
+                                    color = if (played) MaterialTheme.colorScheme.onPrimary
+                                        else MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "8pm reminder", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Get reminded at 8pm if you have not played today.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = reminder8pm,
+                    onCheckedChange = { settingsViewModel.setReminder8pm(it) },
+                )
+            }
+        }
+    }
+}

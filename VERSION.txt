@@ -1,0 +1,11 @@
+DuoPlay v1.5 — 2026-12-10
+Kapt fix: Supabase 3.1.4 -> 3.0.2 with Ktor 3.0.1. Room 2.6.1's kapt processor
+failed reading Kotlin 2.1.0 metadata (from supabase-kt 3.1.4's stdlib 2.1.20 /
+coroutines 1.10.1); 3.0.2 is the newest supabase-kt whose whole transitive tree
+is Kotlin 2.0 (3.0.3 adds Kotlin 2.1.0 support). No Supabase/Kotlin code changed.
+Toolchain (unchanged from v1.4): AGP 8.5.2, Gradle 8.12, Kotlin 2.0.21,
+compileSdk/targetSdk 34, minSdk 26, Room 2.6.1 via kapt, Hilt 2.57.2 via kapt.
+v1.3 themes.xml fix kept.
+Check: app/build.gradle.kts must contain "bom:3.0.2" and "8.5.2" and must NOT contain "gotrue", "9.1.1", "bom:3.9.0" or "bom:3.1.4".
+If your build still fails kaptDebugKotlin with a metadata version error, you are running an older folder — delete D:\duoplay and extract THIS zip fresh.
+Tests: 576/576 passing (standalone). No APK built on this machine — build in Android Studio on PC.

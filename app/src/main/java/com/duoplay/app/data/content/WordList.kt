@@ -1,0 +1,58 @@
+package com.duoplay.app.data.content
+
+/** Word lists for Word Duel: Wordle-style five-letter words and scramble words. */
+object WordList {
+    val fiveLetterWords: List<String> = listOf(
+        "about", "above", "abuse", "actor", "acute", "admit", "adopt", "adult", "after", "again",
+        "agent", "agree", "ahead", "alarm", "album", "alert", "alike", "alive", "allow", "alone",
+        "along", "aloud", "alpha", "altar", "alter", "among", "anger", "angle", "angry", "ankle",
+        "apart", "apple", "apply", "arena", "argue", "arise", "armor", "aroma", "array", "arrow",
+        "aside", "asset", "atlas", "attic", "atone", "audio", "audit", "avoid", "awake", "award",
+        "aware", "awful", "bacon", "badge", "badly", "baker", "basic", "basil", "basin", "basis",
+        "batch", "beach", "beard", "beast", "begin", "being", "belly", "bench", "berry", "birth",
+        "black", "blade", "blame", "blank", "blast", "bleed", "blend", "bless", "blind", "block",
+        "blood", "bloom", "blues", "board", "boast", "booth", "bogus", "boils", "bolts", "bonus",
+        "boned", "books", "boost", "boots", "bored", "borne", "bosom", "bossy", "bouts", "bound",
+        "boxer", "brain", "brand", "brave", "bread", "break", "bream", "brews", "brick", "bride",
+        "brims", "brief", "brink", "bring", "broad", "broke", "brush", "brook", "broom", "brown",
+        "buddy", "bucks", "buggy", "build", "bulky", "bully", "bumps", "bunny", "bunch", "burst",
+        "burns", "buyer", "cabin", "cable", "cakes", "calms", "camel", "camps", "canal", "canny",
+        "canon", "candy", "canoe", "caper", "carol", "cards", "cargo", "carry", "caste", "cause",
+        "chain", "chair", "chalk", "champ", "chant", "chaos", "charm", "chase", "cheap", "check",
+        "cheek", "cheer", "chess", "chest", "chick", "chief", "child", "chill", "chime", "chips",
+        "choir", "choke", "chord", "chore", "chose", "chuck", "chunk", "cinch", "churn", "cider",
+        "civil", "claim", "clamp", "clash", "class", "clean", "clear", "clerk", "click", "climb",
+        "clock", "close", "cloth", "cloud", "clubs", "coach", "coast", "coats", "codes", "coins",
+        "color", "comet", "comic", "comma", "coral", "corps", "corny", "costs", "couch", "count",
+        "could", "cough", "coven", "creak", "court", "covet", "cover", "crack", "craft", "crane",
+        "crash", "crate", "crawl", "crazy", "cream", "creek", "creep", "crest", "cried", "crime",
+        "crisp", "crops", "cross", "crowd", "cruel", "crush", "crust", "crumb", "curve", "cycle",
+        "daily", "dairy", "dance", "dandy", "dares", "darks", "darts", "dates", "dated", "dawns",
+        "dealt", "deals", "deary", "death", "debit", "debts", "debut", "decay", "decal", "deeds",
+        "defer", "delay", "delta", "demur", "demos", "demon", "dense", "denim", "detox", "depth",
+        "derby", "desks", "depot", "deter", "devil", "diary", "dices", "diets", "dimly", "digit",
+        "diner", "dirty", "disco", "disks", "ditch", "dives", "dizzy", "doing", "dodgy", "dodge",
+        "dolls", "domes", "donor", "doors", "doses", "doubt", "dough", "doves", "downs", "dozen",
+    )
+
+    val scrambleWords: List<String> = listOf(
+        "apple", "banana", "orange", "grapes", "mango", "lemon", "peach", "melon",
+        "tiger", "elephant", "giraffe", "monkey", "rabbit", "dolphin", "penguin",
+        "guitar", "piano", "violin", "trumpet", "rocket", "planet", "galaxy",
+        "castle", "bridge", "garden", "forest", "river", "mountain", "ocean",
+        "school", "library", "museum", "market", "hospital", "airport",
+        "happy", "brave", "clever", "gentle", "honest", "proud",
+        "winter", "summer", "autumn", "spring",
+        "computer", "keyboard", "laptop", "tablet", "camera",
+        "football", "cricket", "tennis", "hockey", "swimming",
+        "doctor", "teacher", "farmer", "artist", "writer", "singer", "baker",
+        "cheese", "sandwich", "pizza", "pasta", "bread", "butter",
+        "journey", "treasure", "mystery", "secret", "puzzle", "magic",
+        "friend", "family", "flower", "sunshine", "rainbow", "chicken",
+        "window", "kitchen", "morning", "evening", "weekend", "holiday",
+        "birthday", "wedding", "dancing", "singing", "cooking", "reading",
+        "fishing", "camping", "painting", "running", "jumping", "climbing",
+        "purple", "yellow", "silver", "golden", "crystal", "diamond",
+        "lantern", "candle", "pillow", "blanket", "mirror", "ladder", "pocket",
+    )
+}

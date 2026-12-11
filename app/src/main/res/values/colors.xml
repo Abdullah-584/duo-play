@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="navy">#0B1E33</color>
+    <color name="navy_light">#14304F</color>
+    <color name="navy_dark">#071426</color>
+    <color name="warm_white">#F7F3EC</color>
+    <color name="warm_white_dim">#EDE7DA</color>
+    <color name="gold">#E3A82B</color>
+    <color name="gold_dark">#B98718</color>
+    <color name="coral">#E76F51</color>
+    <color name="coral_dark">#C85A3E</color>
+    <color name="teal">#2A9D8F</color>
+    <color name="ink">#1C1B1A</color>
+</resources>

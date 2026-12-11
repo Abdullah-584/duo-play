@@ -1,0 +1,4 @@
+# Copy this file to local.properties and fill in your own Supabase project values.
+# Never commit local.properties or real keys.
+supabase.url=https://YOUR-PROJECT.supabase.co
+supabase.anonKey=YOUR-ANON-KEY-HERE
