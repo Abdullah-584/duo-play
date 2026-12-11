@@ -8,9 +8,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -19,9 +16,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -33,7 +32,13 @@ import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.PlayerId
+import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.presentation.viewmodel.GameViewModel
+import com.duoplay.app.presentation.components.DuoButton
+import com.duoplay.app.presentation.components.PaperBoardCard
+import com.duoplay.app.presentation.components.PlayerSide
+import com.duoplay.app.presentation.components.rememberGatedHaptics
+import com.duoplay.app.presentation.viewmodel.OnlineConnectionState
 import kotlinx.coroutines.delay
 import java.util.UUID
 import kotlin.random.Random
@@ -54,20 +59,38 @@ fun BattleshipScreen(
     mode: GameMode,
     onExit: () -> Unit,
     viewModel: GameViewModel = hiltViewModel(),
+    /**
+     * Called once when the game ends, with the winner (null for a
+     * draw), the two scores and the detail line for the full-screen
+     * result (Phase 6: the old EndGameDialog is gone). Defaults to a
+     * no-op so previews and tests can omit it.
+     */
+    onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    // Phase 5: settings-gated haptics — off means no vibration anywhere.
+    val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
+    val recordError by viewModel.recordError.collectAsState()
+    val nameOne by viewModel.playerOneName.collectAsState()
+    val nameTwo by viewModel.playerTwoName.collectAsState()
+    val onlineConnection by viewModel.onlineConnection.collectAsState()
+    // Phase 6: whether the result screen asked for a rematch
+    // (see GameViewModel.rematchRequested). Read at composition
+    // time, so the record effect, the restart effect and the
+    // result navigation below all agree about a rematch return.
+    val rematchRequested by viewModel.rematchRequested.collectAsState()
     var effectiveMode by remember { mutableStateOf(mode) }
     val engine = remember { BattleshipEngine() }
     var state by remember { mutableStateOf(engine.newGame()) }
     var phase by remember { mutableStateOf(BattlePhase.PLACING_ONE) }
-    var placingIndex by remember { mutableStateOf(0) }
-    var horizontal by remember { mutableStateOf(true) }
+    var placingIndex by rememberSaveable { mutableStateOf(0) }
+    var horizontal by rememberSaveable { mutableStateOf(true) }
     // placeShip mutates the state's ship list in place, so this counter
     // forces recomposition after each placement (a copied equal state would not).
-    var placementTick by remember { mutableStateOf(0) }
+    var placementTick by rememberSaveable { mutableStateOf(0) }
     var lastShot by remember { mutableStateOf<ShotResult?>(null) }
-    var scoreOne by remember { mutableStateOf(0) }
-    var scoreTwo by remember { mutableStateOf(0) }
+    var scoreOne by rememberSaveable { mutableStateOf(0) }
+    var scoreTwo by rememberSaveable { mutableStateOf(0) }
 
     // Live online play (flexible turn mode: a hit grants another shot,
     // so the engine, not alternation, decides whose turn it is).
@@ -75,7 +98,7 @@ fun BattleshipScreen(
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
     val onlineSyncState by viewModel.onlineSyncState.collectAsState()
     // True once this device has sent its own placement move.
-    var ownPlacementSent by remember { mutableStateOf(false) }
+    var ownPlacementSent by rememberSaveable { mutableStateOf(false) }
 
     fun onlineRecord(): MatchRecord = MatchRecord(
         id = UUID.randomUUID().toString(),
@@ -157,7 +180,7 @@ fun BattleshipScreen(
     }
 
     LaunchedEffect(gameOver) {
-        if (gameOver) {
+        if (gameOver && !rematchRequested) {
             if (winner == PlayerId.ONE) scoreOne++ else if (winner == PlayerId.TWO) scoreTwo++
             viewModel.recordMatch(winner, scoreOne, scoreTwo)
         }
@@ -226,16 +249,28 @@ fun BattleshipScreen(
         }
     }
 
+    // Phase 6: returning from the full-screen result via Rematch
+    // restarts the game (the old EndGameDialog's Rematch did this
+    // inline). This runs before the scaffold content below, so the
+    // finished board is reset before the result navigation could
+    // re-fire on return.
+    LaunchedEffect(rematchRequested) {
+        if (rematchRequested) {
+            viewModel.clearRematchRequest()
+            reset()
+        }
+    }
+
     val turnText = when {
-        gameOver && winner == PlayerId.ONE -> "Player One sank the whole fleet"
-        gameOver -> "Player Two sank the whole fleet"
+        gameOver && winner == PlayerId.ONE -> "$nameOne sank the whole fleet"
+        gameOver -> "$nameTwo sank the whole fleet"
         phase == BattlePhase.PLACING_ONE || phase == BattlePhase.PLACING_TWO ->
             if (effectiveMode == GameMode.ONLINE) {
                 "Place your ${placingShip?.name?.lowercase()} (${placingShip?.size} cells)"
             } else if (phase == BattlePhase.PLACING_ONE) {
-                "Player One: place your ${placingShip?.name?.lowercase()} (${placingShip?.size} cells)"
+                "$nameOne: place your ${placingShip?.name?.lowercase()} (${placingShip?.size} cells)"
             } else {
-                "Player Two: place your ${placingShip?.name?.lowercase()} (${placingShip?.size} cells)"
+                "$nameTwo: place your ${placingShip?.name?.lowercase()} (${placingShip?.size} cells)"
             }
         effectiveMode == GameMode.ONLINE && !bothPlaced -> "Waiting for your partner to place ships"
         effectiveMode == GameMode.ONLINE && onlineConfigured ->
@@ -244,37 +279,57 @@ fun BattleshipScreen(
             } else {
                 "Waiting for your partner"
             }
-        state.currentPlayer == PlayerId.ONE -> "Player One: fire at Player Two's fleet" + (lastShot?.let { " - last shot: ${it.name.lowercase()}" } ?: "")
-        else -> if (effectiveMode == GameMode.BOT) "Bot is firing" else "Player Two: fire at Player One's fleet"
+        state.currentPlayer == PlayerId.ONE -> "$nameOne: fire at $nameTwo's fleet" + (lastShot?.let { " - last shot: ${it.name.lowercase()}" } ?: "")
+        else -> if (effectiveMode == GameMode.BOT) "Bot is firing" else "$nameTwo: fire at $nameOne's fleet"
     }
 
     GameScreenScaffold(
-        title = "Battleship",
+        recordError = recordError,
+        onRetryRecord = { viewModel.retryRecordMatch() },
+        onDismissRecordError = { viewModel.clearRecordError() },
+        title = GameType.BATTLESHIP.title,
         scoreOne = scoreOne,
         scoreTwo = scoreTwo,
         turnText = turnText,
+        turnPlayer = if (gameOver || phase != BattlePhase.FIRING) {
+            null
+        } else {
+            if (state.currentPlayer == PlayerId.ONE) PlayerSide.ONE else PlayerSide.TWO
+        },
+        turnPlayerName = if (state.currentPlayer == PlayerId.ONE) {
+            nameOne
+        } else if (effectiveMode == GameMode.BOT) {
+            "Bot"
+        } else {
+            nameTwo
+        },
         mode = effectiveMode,
         onlineConfigured = onlineConfigured,
         isPartnerTurn = effectiveMode == GameMode.ONLINE && onlineConfigured &&
             phase == BattlePhase.FIRING && state.currentPlayer != onlineSlot,
+        playerOneName = nameOne,
+        playerTwoName = nameTwo,
+        onlineError = onlineConnection == OnlineConnectionState.ERROR,
         onPlayLocalInstead = { effectiveMode = GameMode.LOCAL },
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
     ) {
-        val boardColor = MaterialTheme.colorScheme.surfaceVariant
-        val shipColor = MaterialTheme.colorScheme.primary
-        val hitColor = MaterialTheme.colorScheme.tertiary
-        val missColor = MaterialTheme.colorScheme.onSurfaceVariant
-
+        val colors = DuoPlayThemeTokens.colors
+        // Paper board card: empty sea is the line colour, a placed ship
+        // is the placing player's fill, a hit is an X in the shooter's
+        // fill, a miss is a plum dot. The fleet belongs to a player, so
+        // its colour is that player's fill, never a generic primary.
         if (phase == BattlePhase.PLACING_ONE || phase == BattlePhase.PLACING_TWO) {
             val player = placingPlayer
             val placedCells = (if (player == PlayerId.ONE) state.shipsOne else state.shipsTwo)
                 .flatMap { it.cells() }.toSet()
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
+            val shipColor = if (player == PlayerId.ONE) colors.playerOne else colors.playerTwo
+            PaperBoardCard {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
                     .pointerInput(phase, placingIndex, horizontal, state) {
                         detectTapGestures { offset ->
                             val ship = placingShip ?: return@detectTapGestures
@@ -283,6 +338,7 @@ fun BattleshipScreen(
                             val row = (offset.y / step).toInt().coerceIn(0, 9)
                             val ok = engine.placeShip(state, player, ship, row, col, horizontal)
                             if (!ok) return@detectTapGestures
+                            haptics.place()
                             placementTick++
                             if (placingIndex + 1 >= ShipType.entries.size) {
                                 if (effectiveMode == GameMode.ONLINE) {
@@ -299,24 +355,27 @@ fun BattleshipScreen(
                             }
                         }
                     },
-            ) {
-                val step = size.width / 10f
-                for (r in 0 until 10) {
-                    for (c in 0 until 10) {
-                        drawRect(
-                            color = if (r to c in placedCells) shipColor else boardColor,
-                            topLeft = Offset(c * step + 1, r * step + 1),
-                            size = Size(step - 2, step - 2),
-                        )
+                ) {
+                    val step = size.width / 10f
+                    for (r in 0 until 10) {
+                        for (c in 0 until 10) {
+                            drawRect(
+                                color = if (r to c in placedCells) shipColor else colors.line,
+                                topLeft = Offset(c * step + 1, r * step + 1),
+                                size = Size(step - 2, step - 2),
+                            )
+                        }
                     }
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = { horizontal = !horizontal }) {
-                    Text(if (horizontal) "Horizontal" else "Vertical")
-                }
-                Button(onClick = {
+                DuoButton(
+                    text = if (horizontal) "Horizontal" else "Vertical",
+                    onClick = { horizontal = !horizontal },
+                    primary = false,
+                )
+                DuoButton(onClick = {
                     autoPlace(player)
                     if (effectiveMode == GameMode.ONLINE) {
                         sendOwnPlacement()
@@ -327,9 +386,7 @@ fun BattleshipScreen(
                     } else {
                         phase = BattlePhase.FIRING
                     }
-                }) {
-                    Text("Auto place all")
-                }
+                }, text = "Auto place all")
             }
         } else {
             // Firing: the current player shoots at the opponent's fleet.
@@ -342,17 +399,21 @@ fun BattleshipScreen(
                 text = if (effectiveMode == GameMode.ONLINE && onlineConfigured) {
                     if (state.currentPlayer == onlineSlot) "Target: your partner's waters" else "Target: your waters"
                 } else if (state.currentPlayer == PlayerId.ONE) {
-                    "Target: Player Two's waters"
+                    "Target: $nameTwo's waters"
                 } else {
-                    "Target: Player One's waters"
+                    "Target: $nameOne's waters"
                 },
                 style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
+            // The shooter's hits are X marks in the shooter's fill.
+            val hitColor = if (state.currentPlayer == PlayerId.ONE) colors.playerOne else colors.playerTwo
+            PaperBoardCard {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
                     .pointerInput(state, gameOver) {
                         detectTapGestures { offset ->
                             if (gameOver) return@detectTapGestures
@@ -377,6 +438,7 @@ fun BattleshipScreen(
                             val (next, result) = engine.shoot(state, BattleshipMove(row, col))
                             if (next != state) {
                                 state = next
+                                haptics.place()
                                 lastShot = result
                                 if (effectiveMode == GameMode.ONLINE) {
                                     viewModel.sendOnlineMove(
@@ -389,38 +451,41 @@ fun BattleshipScreen(
                             }
                         }
                     },
-            ) {
-                val step = size.width / 10f
-                for (r in 0 until 10) {
-                    for (c in 0 until 10) {
-                        val cell = r to c
-                        val wasShot = cell in shots
-                        val isHit = wasShot && cell in targetCells
-                        drawRect(
-                            color = boardColor,
-                            topLeft = Offset(c * step + 1, r * step + 1),
-                            size = Size(step - 2, step - 2),
-                        )
-                        if (wasShot) {
-                            if (isHit) {
-                                drawLine(
-                                    hitColor,
-                                    Offset(c * step + 4, r * step + 4),
-                                    Offset((c + 1) * step - 4, (r + 1) * step - 4),
-                                    strokeWidth = 6f,
-                                )
-                                drawLine(
-                                    hitColor,
-                                    Offset((c + 1) * step - 4, r * step + 4),
-                                    Offset(c * step + 4, (r + 1) * step - 4),
-                                    strokeWidth = 6f,
-                                )
-                            } else {
-                                drawCircle(
-                                    missColor,
-                                    radius = step * 0.18f,
-                                    center = Offset(c * step + step / 2, r * step + step / 2),
-                                )
+                ) {
+                    val step = size.width / 10f
+                    for (r in 0 until 10) {
+                        for (c in 0 until 10) {
+                            val cell = r to c
+                            val wasShot = cell in shots
+                            val isHit = wasShot && cell in targetCells
+                            drawRect(
+                                color = colors.line,
+                                topLeft = Offset(c * step + 1, r * step + 1),
+                                size = Size(step - 2, step - 2),
+                            )
+                            if (wasShot) {
+                                if (isHit) {
+                                    drawLine(
+                                        hitColor,
+                                        Offset(c * step + 4, r * step + 4),
+                                        Offset((c + 1) * step - 4, (r + 1) * step - 4),
+                                        strokeWidth = 6f,
+                                        cap = StrokeCap.Round,
+                                    )
+                                    drawLine(
+                                        hitColor,
+                                        Offset((c + 1) * step - 4, r * step + 4),
+                                        Offset(c * step + 4, (r + 1) * step - 4),
+                                        strokeWidth = 6f,
+                                        cap = StrokeCap.Round,
+                                    )
+                                } else {
+                                    drawCircle(
+                                        colors.bodyText,
+                                        radius = step * 0.18f,
+                                        center = Offset(c * step + step / 2, r * step + step / 2),
+                                    )
+                                }
                             }
                         }
                     }
@@ -428,12 +493,20 @@ fun BattleshipScreen(
             }
         }
         if (gameOver) {
-            EndGameDialog(
-                title = if (winner == PlayerId.ONE) "Player One wins" else "Player Two wins",
-                subtitle = "Score: Player One $scoreOne - $scoreTwo Player Two.",
-                onRematch = { reset() },
-                onHome = onExit,
-            )
+            // Phase 6: the game ends on the full-screen result, not a
+            // dialog. Fires once per finished game (LaunchedEffect
+            // keyed on Unit inside the game-over branch).
+            LaunchedEffect(Unit) {
+                // A rematch return restores the finished board:
+                // the result is already shown, so do not navigate again.
+                if (rematchRequested) return@LaunchedEffect
+                onGameOver(
+                    winner,
+                    scoreOne,
+                    scoreTwo,
+                    "Score: $nameOne $scoreOne - $scoreTwo $nameTwo.",
+                )
+            }
         }
     }
 }

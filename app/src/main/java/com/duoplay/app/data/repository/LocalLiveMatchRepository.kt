@@ -21,6 +21,15 @@ import javax.inject.Singleton
  * move for a match that was never created is accepted; creating the
  * match first is the normal path and keeps the two implementations
  * consistent.
+ *
+ * Match identity mirrors the server (Phase 2): the active match is
+ * keyed by (pair, game), not by the client id in the record.
+ * [createOnlineMatch] returns the active match id for that pair+game,
+ * creating a fresh one when there is none; [endOnlineMatch] clears
+ * the active match, so the next create starts a new one. The moves
+ * themselves stay keyed by the match id the caller uses (the returned
+ * id in the app flow), and are kept after the match ends so it can
+ * still be replayed from [movesFor].
  */
 @Singleton
 class LocalLiveMatchRepository @Inject constructor() : LiveMatchRepository {
@@ -28,6 +37,10 @@ class LocalLiveMatchRepository @Inject constructor() : LiveMatchRepository {
     private val lock = Any()
     private val movesByMatch = mutableMapOf<String, MutableList<LiveMove>>()
     private val flowsByMatch = mutableMapOf<String, MutableSharedFlow<LiveMove>>()
+
+    /** Active match id per (pairId, gameType id), mirroring the server's
+     * partial unique index: at most one active match per pair+game. */
+    private val activeMatches = mutableMapOf<Pair<String, String>, String>()
 
     private fun flowFor(matchId: String): MutableSharedFlow<LiveMove> {
         synchronized(lock) {
@@ -38,18 +51,25 @@ class LocalLiveMatchRepository @Inject constructor() : LiveMatchRepository {
     }
 
     /**
-     * Idempotent for the same match id: the per-match move list and
-     * flow are created once with getOrPut, so a second create for the
-     * same id is a no-op success and cannot duplicate anything. (This
-     * implementation stores no matches row itself; the row lives in
-     * [com.duoplay.app.domain.repository.MatchRepository].)
+     * Returns the active match id for ([record.pairId],
+     * [record.gameType]), creating it when there is none — the same
+     * contract as the server's get_or_create_active_match. The
+     * client-generated id in [record] is ignored, exactly as the
+     * server ignores it. Calling this again for the same pair+game
+     * returns the same id until [endOnlineMatch] clears it, so a
+     * rematch or a reconnect rejoins the in-progress match.
      */
-    override suspend fun createOnlineMatch(record: MatchRecord): Result<Unit> {
-        synchronized(lock) {
-            movesByMatch.getOrPut(record.id) { mutableListOf() }
-            flowFor(record.id)
+    override suspend fun createOnlineMatch(record: MatchRecord): Result<String> {
+        val matchId = synchronized(lock) {
+            activeMatches.getOrPut(record.pairId to record.gameType.id) {
+                java.util.UUID.randomUUID().toString()
+            }
         }
-        return Result.success(Unit)
+        synchronized(lock) {
+            movesByMatch.getOrPut(matchId) { mutableListOf() }
+            flowFor(matchId)
+        }
+        return Result.success(matchId)
     }
 
     override suspend fun sendMove(move: LiveMove): Result<Unit> {
@@ -88,10 +108,16 @@ class LocalLiveMatchRepository @Inject constructor() : LiveMatchRepository {
     }
 
     /**
-     * Best-effort no-op: there is no status to update, and the stored
-     * moves are kept so the match can still be replayed from
-     * [movesFor]. Always succeeds.
+     * Ends the active match with this id: the next create for the same
+     * pair+game starts a fresh match. The stored moves are kept so the
+     * match can still be replayed from [movesFor]. Ending an unknown
+     * id is a no-op success, mirroring the server (end_match on a
+     * finished/abandoned match is a no-op). Always succeeds.
      */
-    override suspend fun endOnlineMatch(matchId: String): Result<Unit> =
-        Result.success(Unit)
+    override suspend fun endOnlineMatch(matchId: String): Result<Unit> {
+        synchronized(lock) {
+            activeMatches.entries.removeAll { it.value == matchId }
+        }
+        return Result.success(Unit)
+    }
 }

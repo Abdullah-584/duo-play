@@ -6,8 +6,18 @@ import com.duoplay.app.data.remote.SupabaseConfig
 import com.duoplay.app.domain.model.Pair
 import com.duoplay.app.domain.repository.PairingRepository
 import io.github.jan.supabase.SupabaseClient
-import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.realtime.PostgresAction
+import io.github.jan.supabase.realtime.RealtimeChannelStatus
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
@@ -27,12 +37,25 @@ import kotlin.random.Random
  *
  * A pair row is created by [createInviteCode] with the creator as
  * player one and player two empty (null in the database). [joinWithCode]
- * finds the row by invite code and sets the joiner as player two. The
- * Row Level Security policies in supabase/schema.sql allow exactly that:
- * a user may update a pair whose second player is still null.
+ * joins through the server function public.join_pair (see
+ * supabase/migration_phase2.sql), which locks the pair row and rejects
+ * a used code, a self-join, or a caller who is already paired — the old
+ * client-side select-then-update was racy: two joiners could both pass
+ * the check and both write player_two_id. The Row Level Security
+ * policies in supabase/schema.sql still allow a plain update on a pair
+ * whose second player is null, but the app no longer uses that path.
  */
 @Singleton
 class SupabasePairingRepository @Inject constructor() : PairingRepository {
+
+    companion object {
+        /**
+         * How long the channel join may take before it is a failure
+         * (the client's own join timeout is 10 seconds). A refused or
+         * stalled join must surface as an error, not hang silently.
+         */
+        private const val SUBSCRIBE_TIMEOUT_MS = 15_000L
+    }
 
     private fun client(): SupabaseClient? = SupabaseClientProvider.getClient()
 
@@ -53,6 +76,7 @@ class SupabasePairingRepository @Inject constructor() : PairingRepository {
         @SerialName("created_at_epoch_ms") val createdAtEpochMs: Long = 0L,
         @SerialName("streak_days") val streakDays: Int = 0,
         @SerialName("last_played_date") val lastPlayedDate: String? = null,
+        @SerialName("archived_at_epoch_ms") val archivedAtEpochMs: Long? = null,
     ) {
         fun toPair(): Pair = Pair(
             id = id,
@@ -62,9 +86,19 @@ class SupabasePairingRepository @Inject constructor() : PairingRepository {
             createdAtEpochMs = createdAtEpochMs,
             streakDays = streakDays,
             lastPlayedDate = lastPlayedDate,
+            archivedAtEpochMs = archivedAtEpochMs,
         )
     }
 
+    /**
+     * Returns the caller's pair, INCLUDING an archived one (with
+     * [Pair.archivedAtEpochMs] set). Callers that need a LIVE pair
+     * check the flag — an archived pair counts as unpaired for new
+     * games — while history screens load matches, notes and chat by
+     * this pair id, which is exactly why the archived row is returned
+     * instead of null. The server's get_or_create_active_match rejects
+     * archived pairs, so no new game can start under one.
+     */
     override suspend fun myPair(): Pair? {
         val supabase = client() ?: return null
         val userId = supabase.auth.currentUserOrNull()?.id ?: return null
@@ -84,7 +118,11 @@ class SupabasePairingRepository @Inject constructor() : PairingRepository {
             val userId = supabase.auth.currentUserOrNull()?.id
                 ?: throw IllegalStateException("Sign in before creating an invite code.")
             val existing = myPair()
-            if (existing != null) return@runCatching existing.inviteCode
+            // Only a LIVE pair reuses its code: an archived pair is
+            // unpaired, so creating a code must start a fresh pair.
+            if (existing != null && existing.archivedAtEpochMs == null) {
+                return@runCatching existing.inviteCode
+            }
             val code = generateInviteCode()
             val pairId = UUID.randomUUID().toString()
             supabase.from("pairs").insert(
@@ -101,48 +139,214 @@ class SupabasePairingRepository @Inject constructor() : PairingRepository {
             code
         }
 
+    /**
+     * Parameters for the public.join_pair rpc (see
+     * supabase/migration_phase2.sql). The function returns SETOF
+     * public.pairs, decoded as the single [PairRow] below.
+     */
+    @Serializable
+    private data class JoinPairParams(
+        @SerialName("p_code") val code: String,
+    )
+
+    /**
+     * Joins through the server function public.join_pair, which locks
+     * the pair row and performs every check atomically. The function's
+     * RAISE messages carry a stable code after 'join_pair: ' (see the
+     * migration); [mapJoinError] turns each into the message the user
+     * sees. Behaviour change from the old client-side join: joining
+     * your OWN code now fails (it used to return your own pair as a
+     * success), and joining while already paired fails too.
+     */
     override suspend fun joinWithCode(code: String): Result<Pair> =
         runCatching {
             val supabase = client() ?: throw notConfigured()
-            val userId = supabase.auth.currentUserOrNull()?.id
+            supabase.auth.currentUserOrNull()?.id
                 ?: throw IllegalStateException("Sign in before joining with a code.")
             val normalized = code.trim().uppercase()
             if (normalized.isEmpty()) {
                 throw IllegalArgumentException("Enter an invite code.")
             }
-            val row = supabase.from("pairs").select {
-                filter { eq("invite_code", normalized) }
-            }.decodeSingleOrNull<PairRow>()
-                ?: throw IllegalArgumentException("Invite code not found. Check the code and try again.")
-            if (row.playerTwoId != null && row.playerTwoId != userId) {
-                throw IllegalStateException("This invite code has already been used by another player.")
+            val row = try {
+                supabase.postgrest.rpc("join_pair", JoinPairParams(normalized))
+                    .decodeSingle<PairRow>()
+            } catch (e: Exception) {
+                throw mapJoinError(e)
             }
-            if (row.playerOneId == userId) {
-                return@runCatching row.toPair()
-            }
-            supabase.from("pairs").update(
-                { set("player_two_id", userId) },
-            ) {
-                filter { eq("id", row.id) }
-            }
-            supabase.from("pairs").select {
-                filter { eq("id", row.id) }
-            }.decodeSingle<PairRow>().toPair()
+            row.toPair()
         }
 
+    /**
+     * Maps a join_pair failure to the message the user sees. The
+     * server's RAISE text surfaces inside the exception message as
+     * 'join_pair: <code>'; anything unrecognised is rethrown as-is.
+     * Note the codes are matched by substring because supabase-kt
+     * surfaces the PostgREST error body inside the exception message.
+     */
+    private fun mapJoinError(e: Exception): Exception {
+        val message = e.message.orEmpty()
+        return when {
+            "join_pair: code_not_found" in message ->
+                IllegalArgumentException("Invite code not found. Check the code and try again.")
+            "join_pair: code_already_used" in message ->
+                IllegalStateException("This invite code has already been used by another player.")
+            "join_pair: self_join" in message ->
+                IllegalStateException("That is your own invite code. Your partner joins with it, not you.")
+            "join_pair: already_paired" in message ->
+                IllegalStateException("You are already paired. Unpair first to join a different pair.")
+            "join_pair: not_authenticated" in message ->
+                IllegalStateException("Sign in before joining with a code.")
+            else -> e
+        }
+    }
+
+    /**
+     * Live stream of the caller's pair via Realtime postgres-changes on
+     * public.pairs (added to the publication by migration_phase2.sql).
+     * Emits the current pair first, then re-reads [myPair] on every
+     * pairs UPDATE and emits when it changed — so the inviter's screen
+     * learns the moment the partner joins. RLS applies to the feed:
+     * the user only receives changes for pairs they can SELECT, i.e.
+     * their own pair, so no filter is strictly needed — but when the
+     * pair id is already known the subscription is filtered to it
+     * server-side anyway, so unrelated pairs traffic never wakes the
+     * re-read. Emits nothing when unconfigured.
+     *
+     * Realtime contract (Phase 2 workstream 4, same as
+     * SupabaseLiveMatchRepository.observeMoves): the channel is
+     * unsubscribed when collection ends (try/finally with
+     * [NonCancellable]); subscribe failures and collect errors
+     * propagate to the collector (PairingViewModel surfaces them)
+     * instead of being swallowed; every re-SUBSCRIBE re-reads the pair
+     * (reconnect catch-up), and a re-read also runs right after the
+     * first subscribe.
+     */
+    override fun observeMyPair(): Flow<Pair?> = flow {
+        val supabase = client() ?: return@flow
+        var last: Pair? = myPair()
+        emit(last)
+        val channel = supabase.realtime.channel("duoplay-pair")
+        // One conflated signal per event (see SupabaseLiveMatchRepository).
+        val signals = Channel<Unit>(Channel.CONFLATED)
+        try {
+            val changes = channel.postgresChangeFlow<PostgresAction.Update>(schema = "public") {
+                table = "pairs"
+                val pairId = last?.id
+                if (pairId != null) {
+                    filter { eq("id", pairId) }
+                }
+            }
+            try {
+                withTimeout(SUBSCRIBE_TIMEOUT_MS) {
+                    channel.subscribe(blockUntilSubscribed = true)
+                }
+            } catch (e: TimeoutCancellationException) {
+                throw IllegalStateException("Timed out joining the pair channel", e)
+            }
+            // Catch-up: the pair may have changed between the first read and the join.
+            val current = myPair()
+            if (current != last) {
+                last = current
+                emit(current)
+            }
+            coroutineScope {
+                launch {
+                    var subscribedBefore = false
+                    channel.status.collect { status ->
+                        if (status == RealtimeChannelStatus.SUBSCRIBED) {
+                            // First SUBSCRIBED is the join above (already
+                            // caught up); a later one is a reconnect.
+                            if (subscribedBefore) signals.trySend(Unit)
+                            subscribedBefore = true
+                        }
+                    }
+                }
+                launch {
+                    changes.collect { signals.trySend(Unit) }
+                }
+                try {
+                    for (ignored in signals) {
+                        val now = myPair()
+                        if (now != last) {
+                            last = now
+                            emit(now)
+                        }
+                    }
+                } finally {
+                    signals.close()
+                }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { channel.unsubscribe() }
+            }
+        }
+    }
+
+    /**
+     * Parameters for the public.archive_pair rpc (see
+     * supabase/migration_phase4.sql). The function sets
+     * archived_at_epoch_ms to the server time for a pair the caller
+     * belongs to, and returns whether it archived anything.
+     */
+    @Serializable
+    private data class ArchivePairParams(
+        @SerialName("p_pair_id") val pairId: String,
+    )
+
+    /**
+     * Archives the pair instead of deleting it. The old implementation
+     * deleted the pairs row, which cascade-destroyed every shared
+     * match, message and note for that pair. Archiving only stamps
+     * archived_at_epoch_ms: the row and all its history stay readable
+     * (is_pair_member still returns true for archived pairs), while
+     * get_or_create_active_match rejects archived pairs, so no new
+     * game can start under one. When the server function is absent
+     * (migration_phase4.sql not applied yet) the rpc fails and the
+     * error is surfaced — unpairing never silently deletes anything.
+     */
     override suspend fun unpair(): Result<Unit> =
         runCatching {
             val supabase = client() ?: throw notConfigured()
-            val userId = supabase.auth.currentUserOrNull()?.id
+            supabase.auth.currentUserOrNull()?.id
                 ?: throw IllegalStateException("Sign in before unpairing.")
-            supabase.from("pairs").delete {
-                filter { eq("player_one_id", userId) }
+            val pair = myPair()
+                ?: throw IllegalStateException("You are not paired.")
+            val archived = try {
+                supabase.postgrest.rpc("archive_pair", ArchivePairParams(pair.id))
+                    .decodeSingle<Boolean>()
+            } catch (e: Exception) {
+                if ("archive_pair" in (e.message.orEmpty())) {
+                    throw IllegalStateException(
+                        "Unpairing is not available yet: the server function archive_pair " +
+                            "is not installed. Ask for the Phase 4 migration to be applied, " +
+                            "then try again. Nothing was deleted.",
+                        e,
+                    )
+                }
+                throw e
             }
-            supabase.from("pairs").delete {
-                filter { eq("player_two_id", userId) }
+            if (!archived) {
+                throw IllegalStateException(
+                    "Could not unpair. Your pairing may already have ended.",
+                )
             }
             Unit
         }
+
+    /**
+     * Not available online: the partner is a real account that joins
+     * with an invite code (see [joinWithCode]). Adding a partner by
+     * name only exists in the offline flow, where both players share
+     * one phone (see [LocalPairingRepository.addLocalPartner]).
+     */
+    override suspend fun addLocalPartner(displayName: String): Result<Pair> =
+        Result.failure(
+            IllegalStateException(
+                "Adding a partner by name is only available offline. " +
+                    "Online, your partner joins with your invite code.",
+            ),
+        )
 
     override fun generateInviteCode(random: Random): String =
         InviteCodeGenerator.generate(random)

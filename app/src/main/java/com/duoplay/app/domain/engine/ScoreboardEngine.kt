@@ -1,11 +1,20 @@
 package com.duoplay.app.domain.engine
 
+import com.duoplay.app.domain.model.GameMode
+import com.duoplay.app.domain.model.MATCH_STATUS_FINISHED
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.Pair
 
 /**
  * Scoreboard summaries for one player of a pair: wins, losses, draws,
  * win rate, hearts earned, and the pair leader. Pure logic, no Android classes.
+ *
+ * Bot games (Phase 4): in [GameMode.BOT] only the human player (player
+ * one) is credited. The bot plays the player-two seat, so a record
+ * whose winner is slot TWO is a bot win — it is a loss for the human
+ * and never a win for the partner, and it never earns the partner
+ * hearts. The partner did not play a bot game at all, so bot records
+ * do not count in the partner's totals either.
  */
 object ScoreboardEngine {
     data class PlayerScore(
@@ -22,7 +31,17 @@ object ScoreboardEngine {
      * the player won (by profile id, or by the "ONE" / "TWO" slot in local
      * demo play); losses are records won by the other player; draws are
      * records with no winner. [heartsByPlayer] maps profile id to total
-     * hearts earned, when the caller has it.
+     * hearts earned, when the caller has it. Only finished matches count:
+     * an active or abandoned row has no result, so it would count as a
+     * draw (see MATCH_STATUS_FINISHED in MatchRecord.kt).
+     *
+     * Bot games: only the human (player one) is credited. A bot win
+     * (winner slot TWO in a [GameMode.BOT] record) is a loss for the
+     * human and is not a win, loss or draw for the partner — the
+     * partner did not play — so bot records do not count in the
+     * partner's [PlayerScore.totalGames] at all. A human win against
+     * the bot is a win for the human; a draw against the bot is a
+     * draw for the human.
      */
     fun playerScore(
         records: List<MatchRecord>,
@@ -30,26 +49,36 @@ object ScoreboardEngine {
         playerId: String,
         heartsByPlayer: Map<String, Int> = emptyMap(),
     ): PlayerScore {
+        val finished = records.filter { it.status == MATCH_STATUS_FINISHED }
         var wins = 0
         var losses = 0
         var draws = 0
-        for (record in records) {
+        var counted = 0
+        for (record in finished) {
+            if (record.mode == GameMode.BOT && playerId != humanId(pair)) {
+                // Not the human's game: the partner never played it.
+                continue
+            }
+            counted++
             val winnerId = record.winnerId
             if (winnerId == null) {
                 draws++
             } else if (isPlayer(record, playerId, pair)) {
                 wins++
+            } else if (record.mode == GameMode.BOT) {
+                // The human lost to the bot (the only other winner a
+                // bot record can have); never the partner's win.
+                losses++
             } else if (isOtherPlayer(record, playerId, pair)) {
                 losses++
             }
         }
-        val totalGames = records.size
         return PlayerScore(
             wins = wins,
             losses = losses,
             draws = draws,
-            totalGames = totalGames,
-            winRate = if (totalGames == 0) 0f else wins.toFloat() / totalGames.toFloat(),
+            totalGames = counted,
+            winRate = if (counted == 0) 0f else wins.toFloat() / counted.toFloat(),
             heartsEarned = heartsByPlayer[playerId] ?: 0,
         )
     }
@@ -57,13 +86,20 @@ object ScoreboardEngine {
     /**
      * Profile id of the player with the most wins, or null on a tie or when
      * there are no games yet. Falls back to "ONE" / "TWO" when [pair] is null.
+     * Only finished matches count (see [playerScore]).
+     *
+     * Bot games: only the human's wins count. A bot win (winner slot
+     * TWO in a [GameMode.BOT] record) counts towards nobody, so a
+     * player who only ever "won" as the bot's seat is never the
+     * leader.
      */
     fun leaderId(records: List<MatchRecord>, pair: Pair?): String? {
-        if (records.isEmpty()) return null
+        val finished = records.filter { it.status == MATCH_STATUS_FINISHED }
+        if (finished.isEmpty()) return null
         val playerOneId = pair?.playerOneId?.takeIf { it.isNotEmpty() } ?: "ONE"
         val playerTwoId = pair?.playerTwoId?.takeIf { it.isNotEmpty() } ?: "TWO"
-        val winsOne = records.count { isPlayer(it, playerOneId, pair) }
-        val winsTwo = records.count { isPlayer(it, playerTwoId, pair) }
+        val winsOne = finished.count { isWinFor(it, playerOneId, pair) }
+        val winsTwo = finished.count { isWinFor(it, playerTwoId, pair) }
         return when {
             winsOne > winsTwo -> playerOneId
             winsTwo > winsOne -> playerTwoId
@@ -77,9 +113,36 @@ object ScoreboardEngine {
         return records.filter { it.playedAtEpochMs >= cutoff }
     }
 
-    /** Hearts earned by [playerId] for one finished match. */
-    fun heartsForRecord(record: MatchRecord, playerId: String, pair: Pair?): Int =
-        HeartsEngine.heartsForMatch(record, playerId, pair)
+    /**
+     * Hearts earned by [playerId] for one finished match. Bot games:
+     * only the human earns hearts — the partner earns 0 for a bot
+     * record even when the record names slot TWO as the winner,
+     * because the winner was the bot, not the partner. (The live
+     * award path already only awards the human in BOT mode; this
+     * keeps the summary honest for any caller.)
+     */
+    fun heartsForRecord(record: MatchRecord, playerId: String, pair: Pair?): Int {
+        if (record.mode == GameMode.BOT && playerId != humanId(pair)) return 0
+        return HeartsEngine.heartsForMatch(record, playerId, pair)
+    }
+
+    /**
+     * The human player of a bot game: player one of the pair, or the
+     * "ONE" slot in local demo play where no profile ids exist.
+     */
+    private fun humanId(pair: Pair?): String =
+        pair?.playerOneId?.takeIf { it.isNotEmpty() } ?: "ONE"
+
+    /**
+     * True when [record] counts as a win for [playerId]. In BOT mode
+     * a slot-TWO win is the bot's win and counts for nobody — not
+     * even the partner whose seat the bot played.
+     */
+    private fun isWinFor(record: MatchRecord, playerId: String, pair: Pair?): Boolean {
+        if (!isPlayer(record, playerId, pair)) return false
+        if (record.mode == GameMode.BOT && playerId != humanId(pair)) return false
+        return true
+    }
 
     private fun isPlayer(record: MatchRecord, playerId: String, pair: Pair?): Boolean {
         val winnerId = record.winnerId ?: return false

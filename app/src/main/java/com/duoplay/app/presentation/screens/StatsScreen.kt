@@ -1,6 +1,8 @@
 package com.duoplay.app.presentation.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,10 +33,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.duoplay.app.domain.engine.ScoreboardEngine
 import com.duoplay.app.domain.model.GameStats
 import com.duoplay.app.domain.model.GameType
@@ -54,7 +59,14 @@ fun StatsScreen(
     val state by viewModel.state.collectAsState()
     val heartsState by heartsViewModel.state.collectAsState()
     val headToHead = state.headToHead
-    var periodDays by remember { mutableStateOf<Int?>(null) }
+    var periodDays by rememberSaveable { mutableStateOf<Int?>(null) }
+
+    // Refresh on return (Phase 4 item 10): stats go stale the moment a
+    // game is recorded elsewhere, so returning here re-reads them.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refresh()
+        heartsViewModel.refresh()
+    }
 
     // Period filter applies to the recent list (via ScoreboardEngine) and to
     // the per-game counts, which are re-derived from the filtered recent
@@ -83,10 +95,10 @@ fun StatsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Stats") },
+                title = { Text(stringResource(R.string.stats)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
             )
@@ -105,12 +117,11 @@ fun StatsScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 Icons.Filled.Favorite,
-                                contentDescription = "Hearts",
+                                contentDescription = stringResource(R.string.cd_hearts),
                                 tint = MaterialTheme.colorScheme.tertiary,
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Your hearts",
+                            Text(stringResource(R.string.stats_your_hearts),
                                 style = MaterialTheme.typography.titleLarge,
                             )
                         }
@@ -134,41 +145,47 @@ fun StatsScreen(
                     FilterChip(
                         selected = periodDays == null,
                         onClick = { periodDays = null },
-                        label = { Text("All time") },
+                        label = { Text(stringResource(R.string.stats_all_time)) },
                     )
                     FilterChip(
                         selected = periodDays == 7,
                         onClick = { periodDays = 7 },
-                        label = { Text("Last 7 days") },
+                        label = { Text(stringResource(R.string.stats_last_7_days)) },
                     )
                     FilterChip(
                         selected = periodDays == 30,
                         onClick = { periodDays = 30 },
-                        label = { Text("Last 30 days") },
+                        label = { Text(stringResource(R.string.stats_last_30_days)) },
                     )
                 }
             }
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text(text = "Head to head", style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(R.string.head_to_head), style = MaterialTheme.typography.titleLarge)
                         Spacer(modifier = Modifier.height(8.dp))
                         if (headToHead == null || headToHead.totalGames == 0) {
-                            Text(
-                                text = "No matches recorded yet. Play a game and it will show up here.",
+                            Text(stringResource(R.string.stats_no_matches_recorded_yet_play_a_game_and),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         } else {
-                            Text(text = "Player One wins: ${headToHead.winsOne}", style = MaterialTheme.typography.bodyLarge)
-                            Text(text = "Player Two wins: ${headToHead.winsTwo}", style = MaterialTheme.typography.bodyLarge)
+                            Text(text = "${state.playerOneName} wins: ${headToHead.winsOne}", style = MaterialTheme.typography.bodyLarge)
+                            Text(text = "${state.playerTwoName} wins: ${headToHead.winsTwo}", style = MaterialTheme.typography.bodyLarge)
                             Text(text = "Draws: ${headToHead.draws}", style = MaterialTheme.typography.bodyLarge)
                             Text(text = "Total games: ${headToHead.totalGames}", style = MaterialTheme.typography.bodyLarge)
                             val winRate = (headToHead.winRateOne * 100).toInt()
-                            Text(text = "Player One win rate: $winRate%", style = MaterialTheme.typography.bodyLarge)
-                            val leader = when (headToHead.leaderId) {
+                            Text(text = "${state.playerOneName} win rate: $winRate%", style = MaterialTheme.typography.bodyLarge)
+                            // The stored leader id is a profile id (or a
+                            // legacy "ONE" / "TWO" slot label); show the
+                            // name, never the raw id.
+                            val leader = when (val leaderId = headToHead.leaderId) {
                                 null -> "Tied"
-                                else -> "Leader: ${headToHead.leaderId}"
+                                state.pair?.playerOneId -> "Leader: ${state.playerOneName}"
+                                state.pair?.playerTwoId -> "Leader: ${state.playerTwoName}"
+                                "ONE" -> "Leader: ${state.playerOneName}"
+                                "TWO" -> "Leader: ${state.playerTwoName}"
+                                else -> "Leader: $leaderId"
                             }
                             Text(text = leader, style = MaterialTheme.typography.titleMedium)
                         }
@@ -178,11 +195,10 @@ fun StatsScreen(
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text(text = "Per-player record", style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(R.string.stats_per_player_record), style = MaterialTheme.typography.titleLarge)
                         Spacer(modifier = Modifier.height(8.dp))
                         if (headToHead == null || headToHead.totalGames == 0) {
-                            Text(
-                                text = "No matches recorded yet.",
+                            Text(stringResource(R.string.stats_no_matches_recorded_yet),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -191,11 +207,11 @@ fun StatsScreen(
                             val winRateOne = (headToHead.winRateOne * 100).toInt()
                             val winRateTwo = if (total == 0) 0 else (headToHead.winsTwo * 100 / total)
                             Text(
-                                text = "Player One: ${headToHead.winsOne} wins, ${headToHead.winsTwo} losses, ${headToHead.draws} draws, win rate $winRateOne%",
+                                text = "${state.playerOneName}: ${headToHead.winsOne} wins, ${headToHead.winsTwo} losses, ${headToHead.draws} draws, win rate $winRateOne%",
                                 style = MaterialTheme.typography.bodyLarge,
                             )
                             Text(
-                                text = "Player Two: ${headToHead.winsTwo} wins, ${headToHead.winsOne} losses, ${headToHead.draws} draws, win rate $winRateTwo%",
+                                text = "${state.playerTwoName}: ${headToHead.winsTwo} wins, ${headToHead.winsOne} losses, ${headToHead.draws} draws, win rate $winRateTwo%",
                                 style = MaterialTheme.typography.bodyLarge,
                             )
                         }
@@ -203,7 +219,7 @@ fun StatsScreen(
                 }
             }
             item {
-                Text(text = "Last 10 results", style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.last_results), style = MaterialTheme.typography.titleLarge)
             }
             if (periodDays != null) {
                 item {
@@ -216,8 +232,7 @@ fun StatsScreen(
             }
             if (filteredRecent.isEmpty()) {
                 item {
-                    Text(
-                        text = "No results yet.",
+                    Text(stringResource(R.string.stats_no_results_yet),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -257,12 +272,11 @@ fun StatsScreen(
                 }
             }
             item {
-                Text(text = "Per-game stats", style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.per_game_stats), style = MaterialTheme.typography.titleLarge)
             }
             if (periodDays != null) {
                 item {
-                    Text(
-                        text = "From the recent matches in this period.",
+                    Text(stringResource(R.string.stats_from_the_recent_matches_in_this_period),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -270,8 +284,7 @@ fun StatsScreen(
             }
             if (perGameToShow.isEmpty()) {
                 item {
-                    Text(
-                        text = "No per-game stats yet.",
+                    Text(stringResource(R.string.stats_no_per_game_stats_yet),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -282,7 +295,7 @@ fun StatsScreen(
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(text = game.title, style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "Player One ${stats.winsOne}  |  Player Two ${stats.winsTwo}  |  Draws ${stats.draws}",
+                                text = "${state.playerOneName} ${stats.winsOne}  |  ${state.playerTwoName} ${stats.winsTwo}  |  Draws ${stats.draws}",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
@@ -290,7 +303,7 @@ fun StatsScreen(
                 }
             }
             item {
-                Text(text = "Milestones", style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.milestones), style = MaterialTheme.typography.titleLarge)
             }
             items(state.milestones) { milestone ->
                 Card(modifier = Modifier.fillMaxWidth()) {

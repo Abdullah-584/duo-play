@@ -8,6 +8,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.duoplay.app.domain.model.ChatMessage
 import com.duoplay.app.domain.model.ChecklistItem
 import com.duoplay.app.domain.model.DareRequest
@@ -53,6 +55,14 @@ data class MatchEntity(
     val playedAtEpochMs: Long = 0L,
     /** [GameMode] name (LOCAL, ONLINE, BOT). */
     val mode: String = GameMode.LOCAL.name,
+    /**
+     * Phase 7: match lifecycle ('active' | 'finished' | 'abandoned'),
+     * mirroring the Supabase `matches.status` column (Phase 2). Added
+     * in the v2 -> v3 Room migration. Local games are always written
+     * 'finished'; online rows keep the server status so a resumed
+     * match is not counted in stats before it finishes.
+     */
+    val status: String = "finished",
 )
 
 @Entity(tableName = "notes")
@@ -246,11 +256,30 @@ interface StreakRestoreDao {
 // ---------------------------------------------------------------------------
 
 /**
- * Room database for the offline cache (version 2). The local repositories
+ * Room database for the offline cache (version 3). The local repositories
  * keep an in-memory list as the source of truth and mirror writes into
  * these tables so matches, notes and chat survive an app restart with no
- * Supabase keys configured. Built in [AppModule] with
- * fallbackToDestructiveMigration for v1.
+ * Supabase keys configured.
+ *
+ * Schema history (Phase 7 — the v1 schema was never recorded: no
+ * exported schema JSON and no migration object existed before this
+ * phase, so the v1 -> v2 step cannot be reconstructed with certainty):
+ * - v1: the original offline cache (pre-Phase-7; the app never shipped
+ *   to Play, so no production user data exists on v1).
+ * - v2: the schema as of Phases 2-6 (8 entities as listed below).
+ * - v3 (this phase): `matches.status` added, so the local match row
+ *   carries the same lifecycle as the Supabase row instead of dropping
+ *   it on every round-trip (see MIGRATION_2_3).
+ *
+ * Upgrades: v2 -> v3 runs [MIGRATION_2_3]. A v1 install has no
+ * recoverable migration, so it falls back to a destructive rebuild
+ * (see AppModule: fallbackToDestructiveMigrationFrom(1)) — acceptable
+ * because the local database is only a cache of data that also lives
+ * in Supabase or can be replayed, and because v1 never shipped.
+ *
+ * exportSchema = true: the JSON schema is written to app/schemas/ on
+ * every PC build (see app/build.gradle.kts `ksp { arg(...) }`). Commit
+ * it — the next migration is written against it.
  */
 @Database(
     entities = [
@@ -263,8 +292,8 @@ interface StreakRestoreDao {
         DareEntity::class,
         StreakRestoreEntity::class,
     ],
-    version = 2,
-    exportSchema = false,
+    version = 3,
+    exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun profileDao(): ProfileDao
@@ -275,6 +304,27 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun treatDao(): TreatDao
     abstract fun dareDao(): DareDao
     abstract fun streakRestoreDao(): StreakRestoreDao
+
+    companion object {
+        /**
+         * v2 -> v3 (Phase 7): adds `matches.status` ('active' |
+         * 'finished' | 'abandoned'), defaulting existing rows to
+         * 'finished' — every row written before this migration was a
+         * completed local game (LocalMatchRepository only ever wrote
+         * finished matches), so 'finished' is the correct backfill,
+         * and it matches MatchRecord's default. There is no v1 -> v2
+         * Migration object: the v1 schema was never recorded (see the
+         * class KDoc), so v1 installs rebuild destructively instead
+         * (AppModule.fallbackToDestructiveMigrationFrom(1)).
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE matches ADD COLUMN status TEXT NOT NULL DEFAULT 'finished'",
+                )
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -312,6 +362,9 @@ fun MatchEntity.toDomain(): MatchRecord = MatchRecord(
     scoreTwo = scoreTwo,
     playedAtEpochMs = playedAtEpochMs,
     mode = runCatching { GameMode.valueOf(mode) }.getOrDefault(GameMode.LOCAL),
+    // Phase 7: the status now survives the local round-trip (v3).
+    // Rows written before the migration backfilled as 'finished'.
+    status = status,
 )
 
 fun MatchRecord.toEntity(): MatchEntity = MatchEntity(
@@ -323,6 +376,7 @@ fun MatchRecord.toEntity(): MatchEntity = MatchEntity(
     scoreTwo = scoreTwo,
     playedAtEpochMs = playedAtEpochMs,
     mode = mode.name,
+    status = status,
 )
 
 fun NoteEntity.toDomain(): Note = Note(

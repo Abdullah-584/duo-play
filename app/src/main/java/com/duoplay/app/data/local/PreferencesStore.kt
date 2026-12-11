@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.duoplay.app.domain.engine.HeartsEngine
@@ -19,9 +20,10 @@ private val Context.duoPlayDataStore: DataStore<Preferences> by preferencesDataS
  * Local preferences (DataStore). Theme mode values: "system", "light", "dark".
  *
  * Two groups of state live here. The settings group (theme, notifications,
- * sound, haptics, 8pm reminder, onboarding, display-name override) is used
+ * haptics, 8pm reminder, onboarding, display-name override) is used
  * by the settings/home view models. The data-layer group (profile id/name,
- * pair id, invite code, last played date, coins/xp, streak counters) is
+ * pair id, invite code, local partner id/name, last played date, coins/xp,
+ * streak counters) is
  * used by the local repositories so offline play survives app restarts.
  *
  * Plain constructor on purpose: di/AppModule.kt provides this class with a
@@ -33,7 +35,6 @@ class PreferencesStore(private val context: Context) {
 
     val themeMode: Flow<String> = dataStore.data.map { it[Keys.THEME_MODE] ?: "system" }
     val notificationsEnabled: Flow<Boolean> = dataStore.data.map { it[Keys.NOTIFICATIONS] ?: true }
-    val soundEnabled: Flow<Boolean> = dataStore.data.map { it[Keys.SOUND] ?: true }
     val hapticsEnabled: Flow<Boolean> = dataStore.data.map { it[Keys.HAPTICS] ?: true }
     val reminder8pm: Flow<Boolean> = dataStore.data.map { it[Keys.REMINDER_8PM] ?: false }
     val onboardingDone: Flow<Boolean> = dataStore.data.map { it[Keys.ONBOARDING_DONE] ?: false }
@@ -63,11 +64,21 @@ class PreferencesStore(private val context: Context) {
     suspend fun getProfileName(): String? = dataStore.data.first()[Keys.PROFILE_NAME]
     suspend fun getPairId(): String? = dataStore.data.first()[Keys.PAIR_ID]
     suspend fun getInviteCode(): String? = dataStore.data.first()[Keys.INVITE_CODE]
+    suspend fun getPartnerId(): String? = dataStore.data.first()[Keys.PARTNER_ID]
+    suspend fun getPartnerName(): String? = dataStore.data.first()[Keys.PARTNER_NAME]
     suspend fun getLastPlayedDate(): String? = dataStore.data.first()[Keys.LAST_PLAYED_DATE]
     suspend fun getCoins(): Int = dataStore.data.first()[Keys.COINS] ?: 0
     suspend fun getXp(): Int = dataStore.data.first()[Keys.XP] ?: 0
     suspend fun getStreakCurrentDays(): Int = dataStore.data.first()[Keys.STREAK_CURRENT_DAYS] ?: 0
     suspend fun getStreakLongestDays(): Int = dataStore.data.first()[Keys.STREAK_LONGEST_DAYS] ?: 0
+    /**
+     * Streak length as of the last played date (Phase 4): follows the
+     * live streak while it is alive, and keeps the old length after
+     * the streak breaks, so a paid restore can bring it back.
+     */
+    suspend fun getLastStreakDays(): Int = dataStore.data.first()[Keys.STREAK_LAST_STREAK_DAYS] ?: 0
+    /** Epoch ms when the local pair was archived by unpair (Phase 4), null when the pair is active. */
+    suspend fun getPairArchivedAtEpochMs(): Long? = dataStore.data.first()[Keys.PAIR_ARCHIVED_AT_EPOCH_MS]
 
     // Hearts economy (stored as plain values; theme/claim sets are comma-separated).
     suspend fun getHeartsBalance(): Int = dataStore.data.first()[Keys.HEARTS_BALANCE] ?: 0
@@ -116,10 +127,6 @@ class PreferencesStore(private val context: Context) {
         dataStore.edit { it[Keys.NOTIFICATIONS] = enabled }
     }
 
-    suspend fun setSoundEnabled(enabled: Boolean) {
-        dataStore.edit { it[Keys.SOUND] = enabled }
-    }
-
     suspend fun setHapticsEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.HAPTICS] = enabled }
     }
@@ -162,6 +169,25 @@ class PreferencesStore(private val context: Context) {
         }
     }
 
+    /**
+     * Stores the local second player added by name (see
+     * LocalPairingRepository.addLocalPartner): a stable generated uuid
+     * plus the display name. Never the literal "player-two".
+     */
+    suspend fun setPartner(id: String, displayName: String) {
+        dataStore.edit { prefs ->
+            prefs[Keys.PARTNER_ID] = id
+            prefs[Keys.PARTNER_NAME] = displayName
+        }
+    }
+
+    suspend fun clearPartner() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.PARTNER_ID)
+            prefs.remove(Keys.PARTNER_NAME)
+        }
+    }
+
     suspend fun setLastPlayedDate(date: String?) {
         dataStore.edit { prefs ->
             if (date == null) prefs.remove(Keys.LAST_PLAYED_DATE) else prefs[Keys.LAST_PLAYED_DATE] = date
@@ -180,6 +206,17 @@ class PreferencesStore(private val context: Context) {
         dataStore.edit { prefs ->
             prefs[Keys.STREAK_CURRENT_DAYS] = currentDays
             prefs[Keys.STREAK_LONGEST_DAYS] = longestDays
+        }
+    }
+
+    suspend fun setLastStreakDays(days: Int) {
+        dataStore.edit { prefs -> prefs[Keys.STREAK_LAST_STREAK_DAYS] = days.coerceAtLeast(0) }
+    }
+
+    suspend fun setPairArchivedAtEpochMs(epochMs: Long?) {
+        dataStore.edit { prefs ->
+            if (epochMs == null) prefs.remove(Keys.PAIR_ARCHIVED_AT_EPOCH_MS)
+            else prefs[Keys.PAIR_ARCHIVED_AT_EPOCH_MS] = epochMs
         }
     }
 
@@ -203,11 +240,13 @@ class PreferencesStore(private val context: Context) {
         dataStore.edit { prefs -> prefs[Keys.RESTORES_BY_MONTH] = "$monthKey:$count" }
     }
 
-    /** Clears pairing state (pair id + invite code) without touching the profile. */
+    /** Clears pairing state (pair id + invite code + local partner) without touching the profile. */
     suspend fun clearPairing() {
         dataStore.edit { prefs ->
             prefs.remove(Keys.PAIR_ID)
             prefs.remove(Keys.INVITE_CODE)
+            prefs.remove(Keys.PARTNER_ID)
+            prefs.remove(Keys.PARTNER_NAME)
         }
     }
 
@@ -219,7 +258,6 @@ class PreferencesStore(private val context: Context) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val NOTIFICATIONS = booleanPreferencesKey("notifications")
-        val SOUND = booleanPreferencesKey("sound")
         val HAPTICS = booleanPreferencesKey("haptics")
         val REMINDER_8PM = booleanPreferencesKey("reminder_8pm")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
@@ -228,11 +266,15 @@ class PreferencesStore(private val context: Context) {
         val PROFILE_NAME = stringPreferencesKey("profile_name")
         val PAIR_ID = stringPreferencesKey("pair_id")
         val INVITE_CODE = stringPreferencesKey("invite_code")
+        val PARTNER_ID = stringPreferencesKey("partner_id")
+        val PARTNER_NAME = stringPreferencesKey("partner_name")
         val LAST_PLAYED_DATE = stringPreferencesKey("last_played_date")
         val COINS = intPreferencesKey("coins")
         val XP = intPreferencesKey("xp")
         val STREAK_CURRENT_DAYS = intPreferencesKey("streak_current_days")
         val STREAK_LONGEST_DAYS = intPreferencesKey("streak_longest_days")
+        val STREAK_LAST_STREAK_DAYS = intPreferencesKey("streak_last_streak_days")
+        val PAIR_ARCHIVED_AT_EPOCH_MS = longPreferencesKey("pair_archived_at_epoch_ms")
         val HEARTS_BALANCE = intPreferencesKey("hearts_balance")
         val HEARTS_BALANCES = stringPreferencesKey("hearts_balances")
         val OWNED_THEMES = stringPreferencesKey("owned_themes")

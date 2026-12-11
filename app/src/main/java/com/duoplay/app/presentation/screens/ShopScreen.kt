@@ -1,6 +1,8 @@
 package com.duoplay.app.presentation.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.duoplay.app.domain.engine.ThemeShop
 import com.duoplay.app.presentation.viewmodel.HeartsViewModel
 
@@ -52,13 +56,19 @@ fun ShopScreen(
 ) {
     val state by viewModel.state.collectAsState()
 
+    // Refresh on return (Phase 4 item 10): a theme bought elsewhere, or
+    // hearts earned in a game, changes the balance shown here.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refresh()
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Themes Shop") },
+                title = { Text(stringResource(R.string.shop_themes_shop)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
             )
@@ -79,7 +89,7 @@ fun ShopScreen(
                     ) {
                         Icon(
                             Icons.Filled.Favorite,
-                            contentDescription = "Hearts",
+                            contentDescription = stringResource(R.string.cd_hearts),
                             tint = MaterialTheme.colorScheme.tertiary,
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -104,7 +114,7 @@ fun ShopScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             TextButton(onClick = { viewModel.clearMessage() }) {
-                                Text("Dismiss")
+                                Text(stringResource(R.string.chat_dismiss))
                             }
                         }
                     }
@@ -165,7 +175,7 @@ fun ShopScreen(
                                     enabled = false,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Equipped")
+                                    Text(stringResource(R.string.shop_equipped))
                                 }
                             }
                             owned -> {
@@ -173,7 +183,7 @@ fun ShopScreen(
                                     onClick = { viewModel.equipTheme(theme.id) },
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Equip")
+                                    Text(stringResource(R.string.shop_equip))
                                 }
                             }
                             else -> {

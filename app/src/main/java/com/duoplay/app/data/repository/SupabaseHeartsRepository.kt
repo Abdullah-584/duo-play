@@ -1,22 +1,19 @@
 package com.duoplay.app.data.repository
 
+import com.duoplay.app.core.util.SupabaseIdGuard
 import com.duoplay.app.data.local.PreferencesStore
 import com.duoplay.app.data.remote.SupabaseClientProvider
 import com.duoplay.app.data.remote.SupabaseConfig
 import com.duoplay.app.domain.engine.DareEngine
-import com.duoplay.app.domain.engine.HeartsEngine
+import com.duoplay.app.domain.engine.EconomyServerRules
 import com.duoplay.app.domain.engine.ThemeShop
 import com.duoplay.app.domain.engine.TreatFlow
 import com.duoplay.app.domain.model.DareRequest
 import com.duoplay.app.domain.model.DareStatus
 import com.duoplay.app.domain.model.HeartTransaction
 import com.duoplay.app.domain.model.Profile
-import com.duoplay.app.domain.model.REASON_DAILY_CHALLENGE
-import com.duoplay.app.domain.model.REASON_DAILY_TASK
-import com.duoplay.app.domain.model.REASON_DARE_REWARD
-import com.duoplay.app.domain.model.REASON_DARE_SEND
-import com.duoplay.app.domain.model.REASON_THEME_PURCHASE
-import com.duoplay.app.domain.model.REASON_TREAT
+import com.duoplay.app.domain.model.REASON_STREAK_30
+import com.duoplay.app.domain.model.REASON_STREAK_7
 import com.duoplay.app.domain.model.StreakRestoreRecord
 import com.duoplay.app.domain.model.ThemeOwnership
 import com.duoplay.app.domain.model.TreatRequest
@@ -25,11 +22,11 @@ import com.duoplay.app.domain.repository.HeartsRepository
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Order
-import java.util.UUID
+import io.github.jan.supabase.postgrest.rpc
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
 /**
  * Supabase hearts economy, backed by the hearts tables in
@@ -40,16 +37,51 @@ import kotlinx.serialization.json.put
  * When Supabase is unconfigured writes fail gracefully with
  * [Result.failure] and reads return empty results instead of crashing.
  *
- * Balances are computed client-side with [HeartsEngine] from the stored
- * profiles.hearts_balance row, then written back; the matching
- * [HeartTransaction] row is the audit trail. Daily claims are de-duplicated
- * by encoding the date into the transaction reason
- * ("daily_challenge:YYYY-MM-DD" / "daily_task:<id>:YYYY-MM-DD"), so a
- * second claim for the same day finds the existing row and fails.
+ * Phase 3 — every write goes through a SECURITY DEFINER server
+ * function (supabase/migration_phase3.sql) via PostgREST rpc. The
+ * client never writes profiles.hearts_balance, hearts_transactions,
+ * themes_owned, treat_requests, dare_requests or streak_restores
+ * directly: those writes are revoked / blocked server-side, and the
+ * functions compute the amounts from the stored rows, check pair
+ * membership, and pay each reward at most once (match id / unique
+ * reason key). The balance is therefore never a client-side
+ * read-then-write; the function returns the new balance after
+ * updating it in the same transaction as the ledger row.
+ *
+ *   award()            -> award_match_hearts(match id) for a game,
+ *                         award_milestone(7 / 30) for a streak bonus.
+ *                         The [amount] argument is ignored online:
+ *                         the server pays the documented amount
+ *                         (win 10 / bot win 5 / draw 3 / loss 1).
+ *   claimDaily()       -> claim_daily (challenge 15, task 5, once a day).
+ *   spend()            -> spend_hearts (caller's own balance only).
+ *   buyTheme()         -> buy_theme (server-side price list).
+ *   requestTreat()     -> request_treat (server validates the
+ *                         catalogue price; the recipient is derived
+ *                         server-side; the id is server-generated —
+ *                         the caller reloads treats afterwards).
+ *   updateTreatStatus()-> respond_treat (recipient only, legal
+ *                         transitions only).
+ *   sendDare()         -> send_dare (charges 20; id server-generated).
+ *   updateDareStatus() -> respond_dare (recipient only; completing
+ *                         pays the recipient 10 hearts server-side).
+ *   recordRestore()    -> restore_streak (charge + record atomically;
+ *                         the server re-checks the monthly count and
+ *                         the price, and rejects a repeat restore of
+ *                         the same missed day).
  *
  * The equipped theme has no server column, so it stays local-only in
  * Supabase mode: it is kept in [PreferencesStore] on this device and
  * noted as such. Owned themes live in the themes_owned table.
+ *
+ * Server errors are mapped to user-facing messages by
+ * [mapEconomyError] (the raw PostgREST error carries the function
+ * code, e.g. "award_match_hearts: not_pair_member").
+ *
+ * Id guards (see [SupabaseIdGuard]): every method rejects placeholder
+ * profile / pair ids ("local", "player_one", ...) before touching
+ * Supabase — the hearts tables use uuid foreign keys. Reads with a
+ * placeholder id return 0 / empty results instead of querying.
  */
 @Singleton
 class SupabaseHeartsRepository @Inject constructor(
@@ -61,6 +93,7 @@ class SupabaseHeartsRepository @Inject constructor(
     private fun notConfigured(): IllegalStateException =
         IllegalStateException("Supabase is not configured. Add supabase.url and supabase.anonKey to local.properties.")
 
+    /** Read-only: the server balance for one profile (0 when the row is missing). */
     private suspend fun profileBalance(supabase: SupabaseClient, profileId: String): Int {
         val profile = supabase.from("profiles").select {
             filter { eq("id", profileId) }
@@ -68,38 +101,62 @@ class SupabaseHeartsRepository @Inject constructor(
         return profile?.heartsBalance ?: 0
     }
 
-    private suspend fun setProfileBalance(supabase: SupabaseClient, profileId: String, newBalance: Int) {
-        supabase.from("profiles").update(buildJsonObject { put("hearts_balance", newBalance) }) {
-            filter { eq("id", profileId) }
+    /**
+     * Translates a server-function error code into a message the user
+     * can act on. Unknown errors pass through unchanged so the real
+     * cause is never hidden.
+     */
+    private fun mapEconomyError(e: Exception): Exception {
+        val message = e.message ?: return e
+        val friendly = when {
+            "insufficient_hearts" in message -> "Not enough hearts."
+            "already_claimed" in message -> "Reward already claimed."
+            "already_owned" in message -> "Theme already owned."
+            "already_restored" in message -> "This streak was already restored."
+            "limit_reached" in message -> "You have already used 2 restores this month."
+            "wrong_cost" in message -> "The restore price changed. Please try again."
+            "not_reached" in message -> "That milestone has not been reached yet."
+            "no_streak_to_restore" in message -> "There is no streak to restore."
+            "not_eligible" in message -> "That streak cannot be restored."
+            "pair_archived" in message -> "This pair is no longer active."
+            "not_pair_member" in message || "not_paired" in message ->
+                "Pair with your partner first."
+            "not_recipient" in message -> "Only your partner can do that."
+            "invalid_transition" in message -> "That change is not allowed."
+            "match_not_finished" in message -> "This game has not finished yet."
+            "match_not_found" in message -> "That game could not be found."
+            "not_found" in message -> "That item could not be found."
+            "not_authenticated" in message || "profile_not_found" in message ->
+                "Sign in again to continue."
+            "unknown_theme" in message || "unknown_treat" in message ->
+                "That item is no longer available."
+            "invalid_kind" in message || "invalid_days" in message ||
+                "invalid_date" in message || "invalid_amount" in message ||
+                "invalid_reason" in message || "invalid_treat" in message ||
+                "invalid_cost" in message || "invalid_dare" in message ||
+                "invalid_status" in message ->
+                "That request is not valid. Please try again."
+            else -> return e
         }
+        return IllegalStateException(friendly, e)
     }
 
-    private suspend fun insertTransaction(supabase: SupabaseClient, transaction: HeartTransaction) {
-        supabase.from("hearts_transactions").insert(transaction)
-    }
-
-    private fun newTransaction(
-        profileId: String,
-        pairId: String,
-        amount: Int,
-        reason: String,
-        matchId: String? = null,
-    ): HeartTransaction = HeartTransaction(
-        id = UUID.randomUUID().toString(),
-        profileId = profileId,
-        pairId = pairId,
-        amount = amount,
-        reason = reason,
-        matchId = matchId,
-        createdAtEpochMs = System.currentTimeMillis(),
-    )
+    /** Runs one economy rpc call, mapping a server error to a friendly message. */
+    private suspend fun <T> callEconomy(block: suspend () -> T): T =
+        try {
+            block()
+        } catch (e: Exception) {
+            throw mapEconomyError(e)
+        }
 
     override suspend fun balance(profileId: String): Int {
+        if (SupabaseIdGuard.isPlaceholder(profileId)) return 0
         val supabase = client() ?: return 0
         return runCatching { profileBalance(supabase, profileId) }.getOrDefault(0)
     }
 
     override suspend fun transactions(profileId: String, limit: Int): List<HeartTransaction> {
+        if (SupabaseIdGuard.isPlaceholder(profileId)) return emptyList()
         val supabase = client() ?: return emptyList()
         return runCatching {
             supabase.from("hearts_transactions").select {
@@ -118,44 +175,74 @@ class SupabaseHeartsRepository @Inject constructor(
         matchId: String?,
     ): Result<Int> =
         runCatching {
+            SupabaseIdGuard.requireReal(profileId, "profileId").getOrThrow()
+            SupabaseIdGuard.requireReal(pairId, "pairId").getOrThrow()
             val supabase = client() ?: throw notConfigured()
-            val newBalance = HeartsEngine.applyEarn(profileBalance(supabase, profileId), amount)
-            setProfileBalance(supabase, profileId, newBalance)
-            insertTransaction(supabase, newTransaction(profileId, pairId, amount, reason, matchId))
-            newBalance
+            if (matchId != null) {
+                SupabaseIdGuard.requireReal(matchId, "matchId").getOrThrow()
+                // The server pays both members of the pair from the
+                // stored match row (win 10 / bot win 5 / draw 3 /
+                // loss 1) and returns the caller's balance. A second
+                // call for the same match is a no-op, so the
+                // GameViewModel loop that awards each player in turn
+                // pays nobody twice. The [amount] argument is ignored.
+                callEconomy {
+                    supabase.postgrest.rpc(
+                        "award_match_hearts",
+                        MatchAwardParams(matchId),
+                    ).decodeSingle<Int>()
+                }
+            } else when (reason) {
+                REASON_STREAK_7 -> callEconomy {
+                    supabase.postgrest.rpc(
+                        "award_milestone",
+                        AwardMilestoneParams(pairId, 7),
+                    ).decodeSingle<Int>()
+                }
+                REASON_STREAK_30 -> callEconomy {
+                    supabase.postgrest.rpc(
+                        "award_milestone",
+                        AwardMilestoneParams(pairId, 30),
+                    ).decodeSingle<Int>()
+                }
+                else -> throw IllegalArgumentException(
+                    "award() without a match id is only supported for streak milestones " +
+                        "($REASON_STREAK_7 / $REASON_STREAK_30), got reason: $reason",
+                )
+            }
         }
 
     override suspend fun spend(profileId: String, pairId: String, amount: Int, reason: String): Result<Int> =
         runCatching {
+            SupabaseIdGuard.requireReal(profileId, "profileId").getOrThrow()
+            SupabaseIdGuard.requireReal(pairId, "pairId").getOrThrow()
             val supabase = client() ?: throw notConfigured()
-            val newBalance = HeartsEngine.applySpend(profileBalance(supabase, profileId), amount).getOrThrow()
-            setProfileBalance(supabase, profileId, newBalance)
-            insertTransaction(supabase, newTransaction(profileId, pairId, -amount, reason))
-            newBalance
+            callEconomy {
+                supabase.postgrest.rpc(
+                    "spend_hearts",
+                    SpendHeartsParams(pairId, amount, reason),
+                ).decodeSingle<Int>()
+            }
         }
 
     override suspend fun claimDaily(profileId: String, pairId: String, date: String, kind: String): Result<Int> =
         runCatching {
-            val supabase = client() ?: throw notConfigured()
-            val isChallenge = kind == "challenge"
-            val amount = if (isChallenge) HeartsEngine.DAILY_CHALLENGE else HeartsEngine.DAILY_TASK
-            val encodedReason = if (isChallenge) "$REASON_DAILY_CHALLENGE:$date" else "$REASON_DAILY_TASK:$kind:$date"
-            val existing = supabase.from("hearts_transactions").select {
-                filter {
-                    eq("profile_id", profileId)
-                    eq("reason", encodedReason)
-                }
-            }.decodeList<HeartTransaction>()
-            if (existing.isNotEmpty()) {
-                throw IllegalStateException("Daily reward already claimed: $kind on $date")
+            SupabaseIdGuard.requireReal(profileId, "profileId").getOrThrow()
+            SupabaseIdGuard.requireReal(pairId, "pairId").getOrThrow()
+            if (!EconomyServerRules.isValidDailyKind(kind)) {
+                throw IllegalArgumentException("Invalid daily kind: $kind")
             }
-            val newBalance = HeartsEngine.applyEarn(profileBalance(supabase, profileId), amount)
-            setProfileBalance(supabase, profileId, newBalance)
-            insertTransaction(supabase, newTransaction(profileId, pairId, amount, encodedReason))
-            newBalance
+            val supabase = client() ?: throw notConfigured()
+            callEconomy {
+                supabase.postgrest.rpc(
+                    "claim_daily",
+                    ClaimDailyParams(pairId, kind, date),
+                ).decodeSingle<Int>()
+            }
         }
 
     override suspend fun ownedThemes(profileId: String): Set<String> {
+        if (SupabaseIdGuard.isPlaceholder(profileId)) return emptySet()
         val supabase = client() ?: return emptySet()
         return runCatching {
             supabase.from("themes_owned").select {
@@ -168,26 +255,24 @@ class SupabaseHeartsRepository @Inject constructor(
 
     override suspend fun buyTheme(profileId: String, pairId: String, themeId: String): Result<String> =
         runCatching {
-            val supabase = client() ?: throw notConfigured()
-            val theme = ThemeShop.themeById(themeId)
+            SupabaseIdGuard.requireReal(profileId, "profileId").getOrThrow()
+            SupabaseIdGuard.requireReal(pairId, "pairId").getOrThrow()
+            // Fast local error for an unknown id; the price itself is
+            // enforced server-side (buy_theme has its own price list).
+            ThemeShop.themeById(themeId)
                 ?: throw IllegalArgumentException("Unknown theme: $themeId")
-            val (newBalance, _) = ThemeShop.buy(profileBalance(supabase, profileId), themeId, ownedThemes(profileId))
-                .getOrThrow()
-            setProfileBalance(supabase, profileId, newBalance)
-            supabase.from("themes_owned").insert(
-                ThemeOwnership(
-                    profileId = profileId,
-                    themeId = themeId,
-                    purchasedAtEpochMs = System.currentTimeMillis(),
-                ),
-            )
-            insertTransaction(supabase, newTransaction(profileId, pairId, -theme.price, REASON_THEME_PURCHASE))
-            prefs.setEquippedThemeId(themeId)
-            themeId
+            val supabase = client() ?: throw notConfigured()
+            callEconomy {
+                supabase.postgrest.rpc(
+                    "buy_theme",
+                    BuyThemeParams(pairId, themeId),
+                ).decodeSingle<String>()
+            }.also { prefs.setEquippedThemeId(themeId) }
         }
 
     override suspend fun equipTheme(profileId: String, themeId: String): Result<Unit> =
         runCatching {
+            SupabaseIdGuard.requireReal(profileId, "profileId").getOrThrow()
             if (!ThemeShop.isOwned(themeId, ownedThemes(profileId))) {
                 throw IllegalStateException("Theme not owned: $themeId")
             }
@@ -197,13 +282,31 @@ class SupabaseHeartsRepository @Inject constructor(
 
     override suspend fun requestTreat(treat: TreatRequest): Result<Unit> =
         runCatching {
+            SupabaseIdGuard.requireReal(treat.pairId, "pairId").getOrThrow()
+            SupabaseIdGuard.requireReal(treat.fromProfileId, "fromProfileId").getOrThrow()
+            SupabaseIdGuard.requireReal(treat.toProfileId, "toProfileId").getOrThrow()
             val supabase = client() ?: throw notConfigured()
-            spend(treat.fromProfileId, treat.pairId, treat.cost, REASON_TREAT).getOrThrow()
-            supabase.from("treat_requests").insert(treat)
+            // request_treat charges the sender and creates the row in
+            // one transaction, validating the catalogue price
+            // server-side. The row id is server-generated; the caller
+            // reloads treats afterwards.
+            callEconomy {
+                supabase.postgrest.rpc(
+                    "request_treat",
+                    RequestTreatParams(
+                        treat.pairId,
+                        treat.treatId,
+                        treat.treatName,
+                        treat.cost,
+                        treat.customName,
+                    ),
+                ).decodeList<RequestIdRow>()
+            }
             Unit
         }
 
     override suspend fun treats(pairId: String): List<TreatRequest> {
+        if (SupabaseIdGuard.isPlaceholder(pairId)) return emptyList()
         val supabase = client() ?: return emptyList()
         return runCatching {
             supabase.from("treat_requests").select {
@@ -215,6 +318,7 @@ class SupabaseHeartsRepository @Inject constructor(
 
     override suspend fun updateTreatStatus(id: String, status: TreatStatus): Result<Unit> =
         runCatching {
+            SupabaseIdGuard.requireReal(id, "treatId").getOrThrow()
             val supabase = client() ?: throw notConfigured()
             val existing = supabase.from("treat_requests").select {
                 filter { eq("id", id) }
@@ -223,24 +327,37 @@ class SupabaseHeartsRepository @Inject constructor(
             if (!TreatFlow.canTransition(existing.status, status)) {
                 throw IllegalStateException("Cannot move treat from ${existing.status} to $status")
             }
-            supabase.from("treat_requests").update(buildJsonObject {
-                put("status", status.name)
-                put("updated_at_epoch_ms", System.currentTimeMillis())
-            }) {
-                filter { eq("id", id) }
+            // respond_treat re-checks the transition and the recipient
+            // server-side; the trigger is the backstop.
+            callEconomy {
+                supabase.postgrest.rpc(
+                    "respond_treat",
+                    RespondTreatParams(id, status.name),
+                ).decodeSingle<String>()
             }
             Unit
         }
 
     override suspend fun sendDare(dare: DareRequest): Result<Unit> =
         runCatching {
+            SupabaseIdGuard.requireReal(dare.pairId, "pairId").getOrThrow()
+            SupabaseIdGuard.requireReal(dare.fromProfileId, "fromProfileId").getOrThrow()
+            SupabaseIdGuard.requireReal(dare.toProfileId, "toProfileId").getOrThrow()
             val supabase = client() ?: throw notConfigured()
-            spend(dare.fromProfileId, dare.pairId, DareEngine.SEND_COST, REASON_DARE_SEND).getOrThrow()
-            supabase.from("dare_requests").insert(dare)
+            // send_dare charges the sender 20 hearts and creates the
+            // row in one transaction. The row id is server-generated;
+            // the caller reloads dares afterwards.
+            callEconomy {
+                supabase.postgrest.rpc(
+                    "send_dare",
+                    SendDareParams(dare.pairId, dare.dareText, dare.sourceCardId),
+                ).decodeList<RequestIdRow>()
+            }
             Unit
         }
 
     override suspend fun dares(pairId: String): List<DareRequest> {
+        if (SupabaseIdGuard.isPlaceholder(pairId)) return emptyList()
         val supabase = client() ?: return emptyList()
         return runCatching {
             supabase.from("dare_requests").select {
@@ -252,6 +369,7 @@ class SupabaseHeartsRepository @Inject constructor(
 
     override suspend fun updateDareStatus(id: String, status: DareStatus): Result<Unit> =
         runCatching {
+            SupabaseIdGuard.requireReal(id, "dareId").getOrThrow()
             val supabase = client() ?: throw notConfigured()
             val existing = supabase.from("dare_requests").select {
                 filter { eq("id", id) }
@@ -260,19 +378,21 @@ class SupabaseHeartsRepository @Inject constructor(
             if (!DareEngine.canTransition(existing.status, status)) {
                 throw IllegalStateException("Cannot move dare from ${existing.status} to $status")
             }
-            supabase.from("dare_requests").update(buildJsonObject {
-                put("status", status.name)
-                put("updated_at_epoch_ms", System.currentTimeMillis())
-            }) {
-                filter { eq("id", id) }
-            }
-            if (status == DareStatus.COMPLETED) {
-                award(existing.toProfileId, existing.pairId, DareEngine.COMPLETE_REWARD, REASON_DARE_REWARD).getOrThrow()
+            // respond_dare re-checks the transition and the recipient
+            // server-side, and pays the 10-heart completion reward to
+            // the recipient in the same transaction when the status
+            // becomes COMPLETED.
+            callEconomy {
+                supabase.postgrest.rpc(
+                    "respond_dare",
+                    RespondDareParams(id, status.name),
+                ).decodeSingle<String>()
             }
             Unit
         }
 
     override suspend fun restoresThisMonth(pairId: String, monthKey: String): List<StreakRestoreRecord> {
+        if (SupabaseIdGuard.isPlaceholder(pairId)) return emptyList()
         val supabase = client() ?: return emptyList()
         return runCatching {
             supabase.from("streak_restores").select {
@@ -287,8 +407,103 @@ class SupabaseHeartsRepository @Inject constructor(
 
     override suspend fun recordRestore(record: StreakRestoreRecord): Result<Unit> =
         runCatching {
+            SupabaseIdGuard.requireReal(record.pairId, "pairId").getOrThrow()
+            SupabaseIdGuard.requireReal(record.profileId, "profileId").getOrThrow()
             val supabase = client() ?: throw notConfigured()
-            supabase.from("streak_restores").insert(record)
+            // restore_streak is the single paid step: it charges the
+            // caller, records the restore and updates the server
+            // streak row in one transaction, re-checking the monthly
+            // count (max 2) and the price (50 first, 100 second)
+            // server-side. Phase 4: the server also derives the
+            // restored length from the stored last_streak_days and
+            // enforces the exactly-one-day-missed eligibility itself,
+            // so the client-reported previous length is only a
+            // cross-check — the restored length comes from the server.
+            callEconomy {
+                supabase.postgrest.rpc(
+                    "restore_streak",
+                    RestoreStreakParams(
+                        record.pairId,
+                        record.restoredDate,
+                        record.previousStreakDays,
+                        record.cost,
+                    ),
+                ).decodeSingle<Int>()
+            }
             Unit
         }
 }
+
+/** Parameters for the Phase 3 economy rpc calls (names must match the SQL function arguments). */
+@Serializable
+private data class MatchAwardParams(
+    @SerialName("p_match_id") val matchId: String,
+)
+
+@Serializable
+private data class ClaimDailyParams(
+    @SerialName("p_pair_id") val pairId: String,
+    @SerialName("p_kind") val kind: String,
+    @SerialName("p_date") val date: String,
+)
+
+@Serializable
+private data class AwardMilestoneParams(
+    @SerialName("p_pair_id") val pairId: String,
+    @SerialName("p_days") val days: Int,
+)
+
+@Serializable
+private data class SpendHeartsParams(
+    @SerialName("p_pair_id") val pairId: String,
+    @SerialName("p_amount") val amount: Int,
+    @SerialName("p_reason") val reason: String,
+)
+
+@Serializable
+private data class BuyThemeParams(
+    @SerialName("p_pair_id") val pairId: String,
+    @SerialName("p_theme_id") val themeId: String,
+)
+
+@Serializable
+private data class RequestTreatParams(
+    @SerialName("p_pair_id") val pairId: String,
+    @SerialName("p_treat_id") val treatId: String,
+    @SerialName("p_treat_name") val treatName: String,
+    @SerialName("p_cost") val cost: Int,
+    @SerialName("p_custom_name") val customName: String?,
+)
+
+@Serializable
+private data class RespondTreatParams(
+    @SerialName("p_treat_id") val treatId: String,
+    @SerialName("p_status") val status: String,
+)
+
+@Serializable
+private data class SendDareParams(
+    @SerialName("p_pair_id") val pairId: String,
+    @SerialName("p_dare_text") val dareText: String,
+    @SerialName("p_source_card_id") val sourceCardId: Int?,
+)
+
+@Serializable
+private data class RespondDareParams(
+    @SerialName("p_dare_id") val dareId: String,
+    @SerialName("p_status") val status: String,
+)
+
+@Serializable
+private data class RestoreStreakParams(
+    @SerialName("p_pair_id") val pairId: String,
+    @SerialName("p_missed_date") val missedDate: String,
+    @SerialName("p_previous_days") val previousDays: Int,
+    @SerialName("p_cost") val cost: Int,
+)
+
+/** One row of a function that returns TABLE (request_id uuid). */
+@Serializable
+private data class RequestIdRow(
+    @SerialName("request_id") val requestId: String,
+)

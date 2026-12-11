@@ -1,6 +1,8 @@
 package com.duoplay.app.presentation.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,16 +22,22 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.duoplay.app.presentation.viewmodel.OnboardingViewModel
 import kotlinx.coroutines.launch
 
 private data class OnboardingPage(
@@ -47,7 +55,7 @@ private val pages = listOf(
     OnboardingPage(
         icon = Icons.Filled.SportsEsports,
         title = "16 games, one app",
-        body = "Tic Tac Toe, Connect Four, Quiz Duel, Battleship, Checkers and more. Play side by side on one phone, against the bot, or online when you are apart.",
+        body = "Tic Tac Toe, Four in a Row, Quiz Duel, Sea Battle, Checkers and more. Play side by side on one phone, against the bot, or online when you are apart.",
     ),
     OnboardingPage(
         icon = Icons.Filled.LocalFireDepartment,
@@ -58,9 +66,13 @@ private val pages = listOf(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun OnboardingScreen(onGetStarted: () -> Unit) {
+fun OnboardingScreen(
+    viewModel: OnboardingViewModel = hiltViewModel(),
+    onGetStarted: () -> Unit,
+) {
     val pagerState = rememberPagerState(pageCount = { pages.size })
     val scope = rememberCoroutineScope()
+    val onboardingState by viewModel.state.collectAsState()
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -103,6 +115,21 @@ fun OnboardingScreen(onGetStarted: () -> Unit) {
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (index == pages.lastIndex) {
+                    // Profile step (Phase 2, offline mode): the name
+                    // collected here is persisted through
+                    // AuthRepository.ensureProfile, so the app has a real
+                    // profile id and name from the start. Prefilled with
+                    // the name from sign-in / sign-up.
+                    Spacer(modifier = Modifier.height(24.dp))
+                    OutlinedTextField(
+                        value = onboardingState.displayName,
+                        onValueChange = { viewModel.setDisplayName(it) },
+                        label = { Text(stringResource(R.string.onboarding_your_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
         Row(
@@ -123,19 +150,28 @@ fun OnboardingScreen(onGetStarted: () -> Unit) {
             }
         }
         Spacer(modifier = Modifier.height(24.dp))
+        onboardingState.error?.let { error ->
+            Text(text = error, color = MaterialTheme.colorScheme.error)
+            Spacer(modifier = Modifier.height(12.dp))
+        }
         if (pagerState.currentPage < pages.lastIndex) {
             Button(
                 onClick = { scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) } },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Next")
+                Text(stringResource(R.string.next))
             }
-            TextButton(onClick = onGetStarted) {
-                Text("Skip")
+            TextButton(onClick = { viewModel.finish(onGetStarted) }) {
+                Text(stringResource(R.string.skip))
             }
         } else {
-            Button(onClick = onGetStarted, modifier = Modifier.fillMaxWidth()) {
-                Text("Get Started")
+            Button(
+                onClick = { viewModel.finish(onGetStarted) },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !onboardingState.saving,
+            ) {
+                if (onboardingState.saving) CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                else Text(stringResource(R.string.get_started))
             }
         }
         Spacer(modifier = Modifier.height(16.dp))

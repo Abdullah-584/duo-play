@@ -1,62 +1,38 @@
 package com.duoplay.app.core.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
+import com.duoplay.app.core.util.themeColorsFor
 import com.duoplay.app.domain.engine.ThemeShop
 
-private val LightColors = lightColorScheme(
-    primary = Navy,
-    onPrimary = WarmWhite,
-    primaryContainer = NavyLight,
-    onPrimaryContainer = WarmWhite,
-    secondary = Gold,
-    onSecondary = Navy,
-    secondaryContainer = GoldDark,
-    onSecondaryContainer = WarmWhite,
-    tertiary = Coral,
-    onTertiary = WarmWhite,
-    tertiaryContainer = CoralDark,
-    onTertiaryContainer = WarmWhite,
-    background = WarmWhite,
-    onBackground = Ink,
-    surface = WarmWhite,
-    onSurface = Ink,
-    surfaceVariant = WarmWhiteDim,
-    onSurfaceVariant = InkSoft,
-    outline = LineLight,
-    error = CoralDark,
-    onError = WarmWhite,
-)
-
-private val DarkColors = darkColorScheme(
-    primary = Gold,
-    onPrimary = Navy,
-    primaryContainer = GoldDark,
-    onPrimaryContainer = WarmWhite,
-    secondary = Gold,
-    onSecondary = Navy,
-    secondaryContainer = NavyLight,
-    onSecondaryContainer = WarmWhite,
-    tertiary = Coral,
-    onTertiary = WarmWhite,
-    tertiaryContainer = CoralDark,
-    onTertiaryContainer = WarmWhite,
-    background = NavyDark,
-    onBackground = WarmWhite,
-    surface = Navy,
-    onSurface = WarmWhite,
-    surfaceVariant = CardDark,
-    onSurfaceVariant = WarmWhiteDim,
-    surfaceContainerHigh = CardDarkElevated,
-    outline = LineDark,
-    error = Coral,
-    onError = Navy,
-)
+/**
+ * DuoPlay theme (Phase 6): [DuoPlayTheme] resolves the active shop
+ * theme into the token set ([DuoPlayColors], via
+ * [LocalDuoPlayColors]) and derives the Material 3 colour scheme from
+ * the same tokens, in both light and dark modes — so screens,
+ * components and boards all see one consistent palette.
+ *
+ * - Brand light (midnight_navy): background #F6F4FB, paper #FFFDF8,
+ *   ink #241B3A; filled buttons use deepened coral #BE3A22 with
+ *   white text (5.50:1); small player text uses the deepened shades.
+ * - Brand dark: background deepened plum #1C1433 (not black),
+ *   surfaces #241B3A / #2A2144, text #F6F4FB; the player colours
+ *   pass for text here, so dark text shades are the pure teal and
+ *   coral lightened one step (#F1604E — pure coral is only 4.30:1
+ *   on the paper card, see DuoPlayTokenValues).
+ * - Other shop themes map through [themeColorsFor]: their own paper,
+ *   line, P1/P2 accent pair and reward colour, with text shades
+ *   derived to pass AA on their own backgrounds.
+ *
+ * themes.xml stays only as the window theme (framework parent, no
+ * MDC) — the app UI is pure Compose.
+ */
 
 /**
  * Resolves a shop theme id to its [ThemeShop.ThemeDef], falling back to midnight_navy
@@ -67,62 +43,59 @@ private fun themeDefFor(themeId: String): ThemeShop.ThemeDef =
         ?: ThemeShop.themeById("midnight_navy")
         ?: ThemeShop.THEMES.first { it.id == "midnight_navy" }
 
-private fun darken(color: Color, factor: Float): Color =
-    Color(color.red * factor, color.green * factor, color.blue * factor, color.alpha)
-
-/** Light scheme built from a shop theme: primary, background, surface and accent come from the theme. */
-private fun lightSchemeFor(def: ThemeShop.ThemeDef) = lightColorScheme(
-    primary = Color(def.primaryHex),
-    onPrimary = if (Color(def.primaryHex).luminance() > 0.5f) Ink else WarmWhite,
-    primaryContainer = Color(def.surfaceHex),
-    onPrimaryContainer = Ink,
-    secondary = Color(def.accentHex),
-    onSecondary = Navy,
-    secondaryContainer = Color(def.surfaceHex),
-    onSecondaryContainer = Ink,
-    tertiary = Color(def.accentHex),
-    onTertiary = WarmWhite,
-    tertiaryContainer = Color(def.surfaceHex),
-    onTertiaryContainer = Ink,
-    background = Color(def.backgroundHex),
-    onBackground = Ink,
-    surface = Color(def.surfaceHex),
-    onSurface = Ink,
-    surfaceVariant = Color(def.backgroundHex),
-    onSurfaceVariant = InkSoft,
-    outline = LineLight,
-    error = CoralDark,
-    onError = WarmWhite,
+/** Material 3 light scheme derived from a resolved token set. */
+private fun lightSchemeFor(colors: DuoPlayColors): ColorScheme = lightColorScheme(
+    primary = colors.buttonFill,
+    onPrimary = colors.buttonFillText,
+    primaryContainer = colors.coralTint,
+    onPrimaryContainer = colors.playerOneText,
+    secondary = colors.playerTwoText,
+    onSecondary = Color.White,
+    secondaryContainer = colors.tealTint,
+    onSecondaryContainer = colors.playerTwoText,
+    tertiary = colors.playerOne,
+    onTertiary = colors.ink,
+    tertiaryContainer = colors.coralTint,
+    onTertiaryContainer = colors.playerOneText,
+    background = colors.background,
+    onBackground = colors.ink,
+    surface = colors.paper,
+    onSurface = colors.ink,
+    surfaceVariant = colors.background,
+    onSurfaceVariant = colors.bodyText,
+    surfaceContainerHigh = colors.surfaceElevated,
+    outline = colors.line,
+    error = colors.buttonFill,
+    onError = colors.buttonFillText,
 )
 
-/**
- * Dark scheme built from a shop theme: the theme primary becomes the dark
- * surface, a darkened primary is the background, the accent stays the
- * primary colour, and text stays warm white for contrast.
- */
-private fun darkSchemeFor(def: ThemeShop.ThemeDef) = darkColorScheme(
-    primary = Color(def.accentHex),
-    onPrimary = Navy,
-    primaryContainer = Color(def.primaryHex),
-    onPrimaryContainer = WarmWhite,
-    secondary = Color(def.accentHex),
-    onSecondary = Navy,
-    secondaryContainer = Color(def.primaryHex),
-    onSecondaryContainer = WarmWhite,
-    tertiary = Color(def.accentHex),
-    onTertiary = Navy,
-    tertiaryContainer = Color(def.primaryHex),
-    onTertiaryContainer = WarmWhite,
-    background = darken(Color(def.primaryHex), 0.55f),
-    onBackground = WarmWhite,
-    surface = Color(def.primaryHex),
-    onSurface = WarmWhite,
-    surfaceVariant = darken(Color(def.primaryHex), 0.8f),
-    onSurfaceVariant = WarmWhiteDim,
-    surfaceContainerHigh = darken(Color(def.primaryHex), 0.7f),
-    outline = LineDark,
-    error = Coral,
-    onError = Navy,
+/** Material 3 dark scheme derived from a resolved token set. */
+private fun darkSchemeFor(colors: DuoPlayColors): ColorScheme = darkColorScheme(
+    // Filled controls in dark mode use the pure player colours as the
+    // fill; the label on top is plum, not near-white: plum on coral is
+    // 4.65:1 and on teal 5.29:1, while white on coral is only 3.49:1.
+    primary = colors.playerOne,
+    onPrimary = DuoInk,
+    primaryContainer = colors.surfaceElevated,
+    onPrimaryContainer = colors.ink,
+    secondary = colors.playerTwo,
+    onSecondary = DuoInk,
+    secondaryContainer = colors.surfaceElevated,
+    onSecondaryContainer = colors.ink,
+    tertiary = colors.playerOne,
+    onTertiary = DuoInk,
+    tertiaryContainer = colors.surfaceElevated,
+    onTertiaryContainer = colors.ink,
+    background = colors.background,
+    onBackground = colors.ink,
+    surface = colors.surface,
+    onSurface = colors.ink,
+    surfaceVariant = colors.surfaceElevated,
+    onSurfaceVariant = colors.bodyText,
+    surfaceContainerHigh = colors.surfaceElevated,
+    outline = colors.line,
+    error = colors.playerOne,
+    onError = DuoInk,
 )
 
 @Composable
@@ -132,15 +105,13 @@ fun DuoPlayTheme(
     content: @Composable () -> Unit,
 ) {
     val def = themeDefFor(themeId)
-    val colorScheme = when {
-        def.id == "midnight_navy" && darkTheme -> DarkColors
-        def.id == "midnight_navy" -> LightColors
-        darkTheme -> darkSchemeFor(def)
-        else -> lightSchemeFor(def)
+    val duoColors = themeColorsFor(def, darkTheme).toDuoPlayColors(darkTheme)
+    val colorScheme = if (darkTheme) darkSchemeFor(duoColors) else lightSchemeFor(duoColors)
+    CompositionLocalProvider(LocalDuoPlayColors provides duoColors) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = DuoPlayTypography,
+            content = content,
+        )
     }
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = DuoPlayTypography,
-        content = content,
-    )
 }

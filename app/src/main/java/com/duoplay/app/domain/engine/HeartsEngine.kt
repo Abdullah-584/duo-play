@@ -75,8 +75,14 @@ object HeartsEngine {
      * partner; a draw earns [DRAW] for both; a loss still earns [LOSS].
      * A player who is neither the winner nor a member of the pair earns
      * [LOSS] when the record has a winner and [DRAW] for a draw.
+     * In [GameMode.BOT] only the human (player one) earns anything: the
+     * bot plays the player-two seat, so the partner earns 0 from a bot
+     * game however it ends (Phase 4 item 3). The live award call sites
+     * already restrict BOT awards to the human; this is the second layer,
+     * so a direct caller cannot credit the partner for a bot win.
      */
     fun heartsForMatch(record: MatchRecord, playerId: String, pair: Pair?): Int {
+        if (record.mode == GameMode.BOT && playerId != humanId(pair)) return 0
         if (record.winnerId == null) return DRAW
         if (!isWinner(record, playerId, pair)) return LOSS
         return if (record.mode == GameMode.BOT) WIN_VS_BOT else WIN_VS_PARTNER
@@ -92,10 +98,17 @@ object HeartsEngine {
     /**
      * True when [playerId] is the winner of [record]. [MatchRecord.winnerId]
      * holds a profile id, or "ONE" / "TWO" in local demo play, so a player
-     * matches either directly or through their slot in [pair].
+     * matches either directly or through their slot in [pair]. In
+     * [GameMode.BOT] the bot plays the player-two seat, so a winner that
+     * resolves to slot two is the bot, not the partner, and is a win for
+     * nobody (Phase 4 item 3).
      */
     private fun isWinner(record: MatchRecord, playerId: String, pair: Pair?): Boolean {
         val winnerId = record.winnerId ?: return false
+        if (record.mode == GameMode.BOT) {
+            val slotTwo = pair?.playerTwoId?.takeIf { it.isNotEmpty() } ?: "TWO"
+            if (winnerId == "TWO" || winnerId == slotTwo) return false
+        }
         if (winnerId == playerId) return true
         if (pair != null) {
             if (winnerId == "ONE" && playerId == pair.playerOneId) return true
@@ -103,4 +116,8 @@ object HeartsEngine {
         }
         return false
     }
+
+    /** The human player of a pair: player one, or slot "ONE" in demo play. */
+    private fun humanId(pair: Pair?): String =
+        pair?.playerOneId?.takeIf { it.isNotEmpty() } ?: "ONE"
 }

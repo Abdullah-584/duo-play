@@ -51,9 +51,28 @@ object GameModeAsNameSerializer : KSerializer<GameMode> {
 }
 
 /**
+ * Lifecycle of a match row (public.matches.status, Phase 2). 'active'
+ * while an online game is being played — created by
+ * get_or_create_active_match, at most one active match per pair+game.
+ * 'finished' once a result is recorded; 'abandoned' when it ends
+ * without one (quit mid-game, rematch, mode switch). Stats and history
+ * count ONLY 'finished' rows: an active row has no result yet (it
+ * would count as a 0-0 draw) and an abandoned row never got one.
+ * LOCAL and BOT games are inserted finished; the Room cache only ever
+ * stores finished rows (see AppDatabase — the status is not persisted
+ * there, it defaults to finished on load).
+ */
+const val MATCH_STATUS_ACTIVE = "active"
+const val MATCH_STATUS_FINISHED = "finished"
+const val MATCH_STATUS_ABANDONED = "abandoned"
+
+/**
  * One finished game between the two players of a pair. A null [winnerId]
  * means the game was a draw. [winnerId] holds the winning player's profile
  * id (or "ONE" / "TWO" in local demo play where no profile ids exist).
+ * [status] is the match lifecycle (see the constants above); rows read
+ * back from Supabase carry the server status, rows built by the app
+ * default to finished.
  */
 @Serializable
 data class MatchRecord(
@@ -75,6 +94,8 @@ data class MatchRecord(
     @SerialName("mode")
     @Serializable(with = GameModeAsNameSerializer::class)
     val mode: GameMode = GameMode.LOCAL,
+    @SerialName("status")
+    val status: String = MATCH_STATUS_FINISHED,
 )
 
 /** Head-to-head summary for a pair, across all games. */
@@ -109,34 +130,58 @@ data class GameStats(
 /**
  * Resolves a [MatchRecord.winnerId] to player one / player two.
  * Returns 1 when the winner is player one, 2 for player two, 0 for a draw
- * (or a winner that cannot be matched to either player of the pair).
+ * (or a winner that cannot be matched to either player of the pair), and
+ * -1 when the BOT won a [GameMode.BOT] game: the bot plays the player-two
+ * seat, so a bot win is a loss for the human and must never be credited
+ * to the partner (Phase 4 item 3). Callers count -1 in total games but
+ * credit it to neither player.
  */
 internal fun winnerSlot(record: MatchRecord, pair: Pair?): Int {
     if (record.winnerId == null) return 0
-    if (pair != null) {
-        if (record.winnerId == pair.playerOneId) return 1
-        if (pair.playerTwoId.isNotEmpty() && record.winnerId == pair.playerTwoId) return 2
+    val slot = if (pair != null) {
+        if (record.winnerId == pair.playerOneId) 1
+        else if (pair.playerTwoId.isNotEmpty() && record.winnerId == pair.playerTwoId) 2
+        else when (record.winnerId) {
+            "ONE" -> 1
+            "TWO" -> 2
+            else -> 0
+        }
+    } else {
+        when (record.winnerId) {
+            "ONE" -> 1
+            "TWO" -> 2
+            else -> 0
+        }
     }
-    return when (record.winnerId) {
-        "ONE" -> 1
-        "TWO" -> 2
-        else -> 0
-    }
+    if (record.mode == GameMode.BOT && slot == 2) return -1
+    return slot
 }
 
-/** Builds a [HeadToHeadStats] from a pair's match records. */
+/**
+ * Builds a [HeadToHeadStats] from a pair's match records. Only
+ * [MATCH_STATUS_FINISHED] rows count: an active row has no result yet
+ * (it would count as a 0-0 draw) and an abandoned row never got one.
+ * Repositories also filter status = 'finished' in their queries; this
+ * filter is the second layer, so a caller handed unfiltered rows still
+ * gets correct stats.
+ */
 internal fun headToHeadFrom(records: List<MatchRecord>, pair: Pair?): HeadToHeadStats {
+    val finished = records.filter { it.status == MATCH_STATUS_FINISHED }
     var winsOne = 0
     var winsTwo = 0
     var draws = 0
-    for (record in records) {
+    for (record in finished) {
         when (winnerSlot(record, pair)) {
             1 -> winsOne++
             2 -> winsTwo++
-            else -> draws++
+            0 -> draws++
+            // -1: the bot won a BOT-mode game. It still counts in
+            // totalGames (the human played and lost) but credits
+            // neither player and is not a draw.
+            else -> Unit
         }
     }
-    val total = records.size
+    val total = finished.size
     val leaderId = when {
         total == 0 -> null
         winsOne > winsTwo -> pair?.playerOneId?.takeIf { it.isNotEmpty() } ?: "ONE"
@@ -153,15 +198,20 @@ internal fun headToHeadFrom(records: List<MatchRecord>, pair: Pair?): HeadToHead
     )
 }
 
-/** Builds per-[GameType] stats from a pair's match records. */
+/**
+ * Builds per-[GameType] stats from a pair's match records. Only
+ * [MATCH_STATUS_FINISHED] rows count (see [headToHeadFrom]).
+ */
 internal fun perGameStatsFrom(records: List<MatchRecord>, pair: Pair?): Map<GameType, GameStats> {
     val result = mutableMapOf<GameType, GameStats>()
-    for (record in records) {
+    for (record in records.filter { it.status == MATCH_STATUS_FINISHED }) {
         val current = result[record.gameType] ?: GameStats()
         result[record.gameType] = when (winnerSlot(record, pair)) {
             1 -> current.copy(winsOne = current.winsOne + 1)
             2 -> current.copy(winsTwo = current.winsTwo + 1)
-            else -> current.copy(draws = current.draws + 1)
+            0 -> current.copy(draws = current.draws + 1)
+            // -1: the bot won a BOT-mode game — no credit to either player.
+            else -> current
         }
     }
     return result

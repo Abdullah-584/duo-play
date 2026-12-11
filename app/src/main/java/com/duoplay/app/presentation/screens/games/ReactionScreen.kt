@@ -1,12 +1,15 @@
 package com.duoplay.app.presentation.screens.games
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -16,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -28,7 +32,11 @@ import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.PlayerId
+import com.duoplay.app.core.theme.DuoPlayShapes
+import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.presentation.viewmodel.GameViewModel
+import com.duoplay.app.presentation.components.markColorOn
+import com.duoplay.app.presentation.components.rememberGatedHaptics
 import com.duoplay.app.presentation.viewmodel.OnlineConnectionState
 import kotlinx.coroutines.delay
 import java.util.UUID
@@ -62,40 +70,62 @@ fun ReactionScreen(
     mode: GameMode,
     onExit: () -> Unit,
     viewModel: GameViewModel = hiltViewModel(),
+    /**
+     * Called once when the game ends, with the winner (null for a
+     * draw), the two scores and the detail line for the full-screen
+     * result (Phase 6: the old EndGameDialog is gone). Defaults to a
+     * no-op so previews and tests can omit it.
+     */
+    onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    // Phase 5: settings-gated haptics — off means no vibration anywhere.
+    val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val session = viewModel.session
     val engine = remember { ReactionEngine() }
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
+    val recordError by viewModel.recordError.collectAsState()
+    val nameOne by viewModel.playerOneName.collectAsState()
+    val nameTwo by viewModel.playerTwoName.collectAsState()
     var effectiveMode by remember { mutableStateOf(mode) }
     var phase by remember { mutableStateOf(ReactionPhase.WAITING) }
     var roundWinners by remember { mutableStateOf<List<PlayerId?>>(emptyList()) }
-    var scoreOne by remember { mutableStateOf(0) }
-    var scoreTwo by remember { mutableStateOf(0) }
+    var scoreOne by rememberSaveable { mutableStateOf(0) }
+    var scoreTwo by rememberSaveable { mutableStateOf(0) }
     var attemptPlayer by remember { mutableStateOf(PlayerId.ONE) }
-    var timeOneMs by remember { mutableStateOf<Long?>(null) }
-    var timeTwoMs by remember { mutableStateOf<Long?>(null) }
-    var lastTimeMs by remember { mutableStateOf<Long?>(null) }
-    var goAtMs by remember { mutableStateOf(0L) }
-    var message by remember { mutableStateOf("Tap Start to begin round 1.") }
-    var botPlaying by remember { mutableStateOf(false) }
+    var timeOneMs by rememberSaveable { mutableStateOf<Long?>(null) }
+    var timeTwoMs by rememberSaveable { mutableStateOf<Long?>(null) }
+    var lastTimeMs by rememberSaveable { mutableStateOf<Long?>(null) }
+    var goAtMs by rememberSaveable { mutableStateOf(0L) }
+    var message by rememberSaveable { mutableStateOf("Tap Start to begin round 1.") }
+    var botPlaying by rememberSaveable { mutableStateOf(false) }
 
     // Live online play: replay the whole ordered move list from a
     // fresh state on every change (see the engine foldOnlineMoves).
     val onlineMoves by viewModel.onlineMoves.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
     val onlineConnection by viewModel.onlineConnection.collectAsState()
-    var onlineMatchId by remember { mutableStateOf(UUID.randomUUID().toString()) }
+    // Phase 6: whether the result screen asked for a rematch
+    // (see GameViewModel.rematchRequested). Read at composition
+    // time, so the record effect, the restart effect and the
+    // result navigation below all agree about a rematch return.
+    val rematchRequested by viewModel.rematchRequested.collectAsState()
+    // The SERVER match id (same on both phones), from the ViewModel —
+    // never a client-generated id. The host builds the setup envelope
+    // from it, so both devices share one match seed.
+    val onlineMatchId by viewModel.onlineMatchId.collectAsState()
     var onlineState by remember { mutableStateOf(engine.foldOnlineMoves(emptyList(), null)) }
-    var onlineSetupSent by remember { mutableStateOf(false) }
+    var onlineSetupSent by rememberSaveable { mutableStateOf(false) }
     var onlinePhase by remember { mutableStateOf(ReactionPhase.WAITING) }
-    var onlineGoAtMs by remember { mutableStateOf(0L) }
-    var onlineGoHandledRound by remember { mutableStateOf(-1) }
-    var onlineLastTimeMs by remember { mutableStateOf<Long?>(null) }
-    var onlineMessage by remember { mutableStateOf("Waiting for Player One to start the race.") }
-    var onlineReportedRound by remember { mutableStateOf(-1) }
+    var onlineGoAtMs by rememberSaveable { mutableStateOf(0L) }
+    var onlineGoHandledRound by rememberSaveable { mutableStateOf(-1) }
+    var onlineLastTimeMs by rememberSaveable { mutableStateOf<Long?>(null) }
+    var onlineMessage by rememberSaveable { mutableStateOf("Waiting for $nameOne to start the race.") }
+    var onlineReportedRound by rememberSaveable { mutableStateOf(-1) }
 
+    // The record is only a template (pair + game): its id is ignored
+    // — the server returns the real match id (see GameViewModel).
     fun onlineRecord(): MatchRecord = MatchRecord(
-        id = onlineMatchId,
+        id = UUID.randomUUID().toString(),
         pairId = "local",
         gameType = GameType.REACTION_RACE,
         winnerId = null,
@@ -131,13 +161,14 @@ fun ReactionScreen(
 
     // The host sends the match setup envelope (sequence 0) once the
     // match exists.
-    LaunchedEffect(onlineMoves, onlineSlot, onlineConnection) {
+    LaunchedEffect(onlineMoves, onlineSlot, onlineConnection, onlineMatchId) {
+        val matchId = onlineMatchId ?: return@LaunchedEffect
         if (effectiveMode == GameMode.ONLINE && !onlineSetupSent &&
             onlineConnection != OnlineConnectionState.OFFLINE &&
             onlineSlot == PlayerId.ONE && onlineMatchSeed == null
         ) {
             viewModel.sendOnlineMove(
-                OnlineSetup.buildSetupJsonForMatch(onlineMatchId),
+                OnlineSetup.buildSetupJsonForMatch(matchId),
                 viewModel.nextOnlineSequence(),
                 PlayerId.ONE,
             )
@@ -201,8 +232,8 @@ fun ReactionScreen(
         onlineReportedRound = lastResolved
         val winner = onlineState.roundWinners[lastResolved]
         onlineMessage = when (winner) {
-            PlayerId.ONE -> "Player One takes round ${lastResolved + 1}."
-            PlayerId.TWO -> "Player Two takes round ${lastResolved + 1}."
+            PlayerId.ONE -> "$nameOne takes round ${lastResolved + 1}."
+            PlayerId.TWO -> "$nameTwo takes round ${lastResolved + 1}."
             null -> "Round ${lastResolved + 1} drawn - both too early or equal."
         }
     }
@@ -236,31 +267,6 @@ fun ReactionScreen(
         }
     }
 
-    // Declared before the bot effect below, which calls it.
-    fun finishRound() {
-        val one = timeOneMs
-        val two = timeTwoMs
-        val roundWinner: PlayerId? = when {
-            one != null && two != null -> if (one < two) PlayerId.ONE else PlayerId.TWO
-            one != null -> PlayerId.ONE
-            two != null -> PlayerId.TWO
-            else -> null
-        }
-        roundWinners = roundWinners + roundWinner
-        if (roundWinner == PlayerId.ONE) scoreOne++ else if (roundWinner == PlayerId.TWO) scoreTwo++
-        message = when {
-            one != null && two != null -> "Player One: ${one}ms, Player Two: ${two}ms. " +
-                if (roundWinner == PlayerId.ONE) "Player One takes the round." else "Player Two takes the round."
-            one != null -> "Player One: ${one}ms. Player Two false-started."
-            two != null -> "Player Two: ${two}ms. Player One false-started."
-            else -> "Both false-started. No winner this round."
-        }
-        timeOneMs = null
-        timeTwoMs = null
-        attemptPlayer = PlayerId.ONE
-        phase = ReactionPhase.DONE
-    }
-
     // Bot takes its attempt after Player One.
     LaunchedEffect(attemptPlayer, phase, effectiveMode) {
         if (effectiveMode == GameMode.BOT && attemptPlayer == PlayerId.TWO && phase == ReactionPhase.WAITING && !seriesOver) {
@@ -274,18 +280,43 @@ fun ReactionScreen(
         }
     }
 
+    fun finishRound() {
+        val one = timeOneMs
+        val two = timeTwoMs
+        val roundWinner: PlayerId? = when {
+            one != null && two != null -> if (one < two) PlayerId.ONE else PlayerId.TWO
+            one != null -> PlayerId.ONE
+            two != null -> PlayerId.TWO
+            else -> null
+        }
+        roundWinners = roundWinners + roundWinner
+        if (roundWinner == PlayerId.ONE) scoreOne++ else if (roundWinner == PlayerId.TWO) scoreTwo++
+        message = when {
+            one != null && two != null -> "$nameOne: ${one}ms, $nameTwo: ${two}ms. " +
+                if (roundWinner == PlayerId.ONE) "$nameOne takes the round." else "$nameTwo takes the round."
+            one != null -> "$nameOne: ${one}ms. $nameTwo false-started."
+            two != null -> "$nameTwo: ${two}ms. $nameOne false-started."
+            else -> "Both false-started. No winner this round."
+        }
+        timeOneMs = null
+        timeTwoMs = null
+        attemptPlayer = PlayerId.ONE
+        phase = ReactionPhase.DONE
+    }
+
     fun startAttempt() {
         phase = ReactionPhase.READY
         message = "Wait for green, then tap as fast as you can."
     }
 
     fun onTap() {
+        haptics.tap()
         when (phase) {
             ReactionPhase.WAITING -> startAttempt()
             ReactionPhase.READY -> {
                 // Too early.
                 phase = ReactionPhase.TOO_EARLY
-                message = "${if (attemptPlayer == PlayerId.ONE) "Player One" else "Player Two"} tapped too early."
+                message = "${if (attemptPlayer == PlayerId.ONE) nameOne else nameTwo} tapped too early."
                 if (attemptPlayer == PlayerId.ONE) {
                     if (effectiveMode == GameMode.BOT) {
                         timeTwoMs = Random.nextLong(200, 480)
@@ -293,7 +324,7 @@ fun ReactionScreen(
                     } else {
                         attemptPlayer = PlayerId.TWO
                         phase = ReactionPhase.WAITING
-                        message = "Player One false-started. Player Two: tap Start when ready."
+                        message = "$nameOne false-started. $nameTwo: tap Start when ready."
                     }
                 } else {
                     finishRound()
@@ -307,11 +338,11 @@ fun ReactionScreen(
                     if (effectiveMode == GameMode.BOT) {
                         attemptPlayer = PlayerId.TWO
                         phase = ReactionPhase.WAITING
-                        message = "Player One: ${ms}ms. Bot is up next."
+                        message = "$nameOne: ${ms}ms. Bot is up next."
                     } else {
                         attemptPlayer = PlayerId.TWO
                         phase = ReactionPhase.WAITING
-                        message = "Player One: ${ms}ms. Player Two: tap Start when ready."
+                        message = "$nameOne: ${ms}ms. $nameTwo: tap Start when ready."
                     }
                 } else {
                     timeTwoMs = ms
@@ -328,6 +359,7 @@ fun ReactionScreen(
     }
 
     fun onTapOnline() {
+        haptics.tap()
         val current = onlineCurrentRound ?: return
         if (seriesOver) return
         if (onlineState.tappedPlayers[current].orEmpty().contains(onlineSlot)) return
@@ -360,12 +392,11 @@ fun ReactionScreen(
 
     fun reset() {
         if (effectiveMode == GameMode.ONLINE) {
-            onlineMatchId = UUID.randomUUID().toString()
             onlineSetupSent = false
             onlinePhase = ReactionPhase.WAITING
             onlineGoHandledRound = -1
             onlineLastTimeMs = null
-            onlineMessage = "Waiting for Player One to start the race."
+            onlineMessage = "Waiting for $nameOne to start the race."
             onlineReportedRound = -1
             onlineState = engine.foldOnlineMoves(emptyList(), null)
             viewModel.resetRecorded()
@@ -385,18 +416,33 @@ fun ReactionScreen(
         viewModel.resetRecorded()
     }
 
+    // Phase 6: returning from the full-screen result via Rematch
+    // restarts the game (the old EndGameDialog's Rematch did this
+    // inline). This runs before the scaffold content below, so the
+    // finished board is reset before the result navigation could
+    // re-fire on return.
+    LaunchedEffect(rematchRequested) {
+        if (rematchRequested) {
+            viewModel.clearRematchRequest()
+            reset()
+        }
+    }
+
     val turnText = when {
         effectiveMode == GameMode.ONLINE && onlineMatchSeed == null ->
-            "Waiting for Player One to start the race"
+            "Waiting for $nameOne to start the race"
         effectiveMode == GameMode.ONLINE && seriesOver -> "Race finished"
         effectiveMode == GameMode.ONLINE ->
             "Round ${(onlineCurrentRound ?: ONLINE_ROUNDS - 1) + 1} of 7 - first to 4 wins"
         seriesOver -> "Race finished"
-        attemptPlayer == PlayerId.ONE -> "Player One's attempt - round ${roundWinners.size + 1}"
-        else -> if (effectiveMode == GameMode.BOT) "Bot's attempt" else "Player Two's attempt - round ${roundWinners.size + 1}"
+        attemptPlayer == PlayerId.ONE -> "$nameOne's attempt - round ${roundWinners.size + 1}"
+        else -> if (effectiveMode == GameMode.BOT) "Bot's attempt" else "$nameTwo's attempt - round ${roundWinners.size + 1}"
     }
 
     GameScreenScaffold(
+        recordError = recordError,
+        onRetryRecord = { viewModel.retryRecordMatch() },
+        onDismissRecordError = { viewModel.clearRecordError() },
         title = "Reaction Race",
         scoreOne = displayScoreOne,
         scoreTwo = displayScoreTwo,
@@ -404,105 +450,150 @@ fun ReactionScreen(
         mode = effectiveMode,
         onlineConfigured = onlineConfigured,
         isPartnerTurn = false,
+        playerOneName = nameOne,
+        playerTwoName = nameTwo,
+        onlineError = onlineConnection == OnlineConnectionState.ERROR,
         onPlayLocalInstead = { effectiveMode = GameMode.LOCAL },
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
     ) {
+        val colors = DuoPlayThemeTokens.colors
+        // The pad IS the board: a paper-shaped card whose fill is the
+        // state — teal for GO, coral for a false start, line while
+        // waiting. The whole pad is the tap target (a reaction pad
+        // should not make you hunt for a small button), and the label
+        // is drawn in the readable mark colour for that fill.
         if (effectiveMode == GameMode.ONLINE) {
             val padColor = when (onlinePhase) {
-                ReactionPhase.GO -> MaterialTheme.colorScheme.primary
-                ReactionPhase.TOO_EARLY -> MaterialTheme.colorScheme.error
-                else -> MaterialTheme.colorScheme.errorContainer
+                ReactionPhase.GO -> colors.playerTwo
+                ReactionPhase.TOO_EARLY -> colors.playerOne
+                else -> colors.line
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.2f)
-                    .background(padColor),
-                contentAlignment = Alignment.Center,
+            val padLabelColor = if (onlinePhase == ReactionPhase.GO ||
+                onlinePhase == ReactionPhase.TOO_EARLY
             ) {
-                val iTapped = onlineCurrentRound?.let {
-                    onlineState.tappedPlayers[it].orEmpty().contains(onlineSlot)
-                } ?: false
-                Button(
-                    onClick = { onTapOnline() },
-                    enabled = !seriesOver && onlineMatchSeed != null &&
-                        (onlinePhase == ReactionPhase.GO || onlinePhase == ReactionPhase.READY) && !iTapped,
+                markColorOn(padColor)
+            } else {
+                colors.ink
+            }
+            val iTapped = onlineCurrentRound?.let {
+                onlineState.tappedPlayers[it].orEmpty().contains(onlineSlot)
+            } ?: false
+            Card(
+                shape = DuoPlayShapes.sheet,
+                colors = CardDefaults.cardColors(containerColor = padColor),
+                elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1.2f)
+                        .clickable(
+                            enabled = !seriesOver && onlineMatchSeed != null &&
+                                (onlinePhase == ReactionPhase.GO || onlinePhase == ReactionPhase.READY) && !iTapped,
+                            onClick = { onTapOnline() },
+                        ),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        when (onlinePhase) {
+                        text = when (onlinePhase) {
                             ReactionPhase.WAITING -> "Wait for green"
                             ReactionPhase.READY -> "Wait for green"
                             ReactionPhase.GO -> "Tap now"
                             ReactionPhase.TOO_EARLY -> "Too early"
                             ReactionPhase.DONE -> "Waiting for partner"
                         },
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = padLabelColor,
                     )
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
-            Text(text = onlineMessage, style = MaterialTheme.typography.bodyLarge)
+            Text(text = onlineMessage, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
             onlineLastTimeMs?.let { ms ->
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(text = "Last reaction: ${ms}ms", style = MaterialTheme.typography.titleMedium)
+                Text(text = "Last reaction: ${ms}ms", style = MaterialTheme.typography.titleMedium, color = colors.ink)
             }
             Text(
-                text = "Rounds won: Player One $displayScoreOne - $displayScoreTwo Player Two. First to 4 wins.",
+                text = "Rounds won: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo. First to 4 wins.",
                 style = MaterialTheme.typography.bodyMedium,
+                color = colors.bodyText,
             )
-            Text(
-                text = "Each device shows green from its own clock, so the race is approximate, not millisecond-perfect.",
+            Text(stringResource(R.string.reaction_each_device_shows_green_from_its_own_clo),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.bodyText,
             )
         } else {
             val padColor = when (phase) {
-                ReactionPhase.GO -> MaterialTheme.colorScheme.primary
-                ReactionPhase.TOO_EARLY -> MaterialTheme.colorScheme.error
-                else -> MaterialTheme.colorScheme.errorContainer
+                ReactionPhase.GO -> colors.playerTwo
+                ReactionPhase.TOO_EARLY -> colors.playerOne
+                else -> colors.line
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.2f)
-                    .background(padColor),
-                contentAlignment = Alignment.Center,
+            val padLabelColor = if (phase == ReactionPhase.GO ||
+                phase == ReactionPhase.TOO_EARLY
             ) {
-                Button(onClick = { onTap() }, enabled = !botPlaying && !seriesOver) {
+                markColorOn(padColor)
+            } else {
+                colors.ink
+            }
+            Card(
+                shape = DuoPlayShapes.sheet,
+                colors = CardDefaults.cardColors(containerColor = padColor),
+                elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1.2f)
+                        .clickable(
+                            enabled = !botPlaying && !seriesOver,
+                            onClick = { onTap() },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(
-                        when (phase) {
+                        text = when (phase) {
                             ReactionPhase.WAITING -> "Start"
                             ReactionPhase.READY -> "Wait for green"
                             ReactionPhase.GO -> "Tap now"
                             ReactionPhase.TOO_EARLY -> "Too early"
                             ReactionPhase.DONE -> "Next round"
                         },
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = padLabelColor,
                     )
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
-            Text(text = message, style = MaterialTheme.typography.bodyLarge)
+            Text(text = message, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
             lastTimeMs?.let { ms ->
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(text = "Last reaction: ${ms}ms", style = MaterialTheme.typography.titleMedium)
+                Text(text = "Last reaction: ${ms}ms", style = MaterialTheme.typography.titleMedium, color = colors.ink)
             }
             Text(
-                text = "Rounds won: Player One $scoreOne - $scoreTwo Player Two. First to 4 wins.",
+                text = "Rounds won: $nameOne $scoreOne - $scoreTwo $nameTwo. First to 4 wins.",
                 style = MaterialTheme.typography.bodyMedium,
+                color = colors.bodyText,
             )
         }
         if (seriesOver) {
-            EndGameDialog(
-                title = when (displaySeriesWinner) {
-                    PlayerId.ONE -> "Player One wins"
-                    PlayerId.TWO -> if (effectiveMode == GameMode.BOT) "Bot wins" else "Player Two wins"
-                    null -> "Draw"
-                },
-                subtitle = "Rounds: Player One $displayScoreOne - $displayScoreTwo Player Two.",
-                onRematch = { reset() },
-                onHome = onExit,
-            )
+            // Phase 6: the game ends on the full-screen result, not a
+            // dialog. Fires once per finished game (LaunchedEffect
+            // keyed on Unit inside the game-over branch).
+            LaunchedEffect(Unit) {
+                // A rematch return restores the finished board:
+                // the result is already shown, so do not navigate again.
+                if (rematchRequested) return@LaunchedEffect
+                onGameOver(
+                    displaySeriesWinner,
+                    displayScoreOne,
+                    displayScoreTwo,
+                    "Rounds: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo.",
+                )
+            }
         }
     }
 }

@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DuoPlay — Home preview</title>
+<style>
+  @font-face { font-family: 'Bricolage Grotesque'; src: url('../fonts/bricolage-latin.woff2') format('woff2'); font-weight: 400 800; font-style: normal; }
+  @font-face { font-family: 'Figtree'; src: url('../fonts/figtree-latin.woff2') format('woff2'); font-weight: 400 800; font-style: normal; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #F6F4FB; font-family: 'Figtree', system-ui, sans-serif; color: #241B3A; }
+  .phone { width: 540px; height: 960px; margin: 0 auto; background: #F6F4FB; overflow: hidden; position: relative; display: flex; flex-direction: column; }
+  .statusbar { height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 26px; font-size: 15px; font-weight: 700; flex: none; }
+  .statusbar svg { display: block; }
+
+  /* --- Couple header: plum game-box lid --- */
+  .lid { background: #241B3A; border-radius: 0 0 36px 36px; padding: 10px 24px 22px; color: #F6F4FB; flex: none; }
+  .lid .eyebrow { font-size: 13px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: #FFC23D; }
+  .lid h1 { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 34px; line-height: 1.05; margin: 6px 0 14px; letter-spacing: -0.01em; }
+  .lid h1 em { font-style: normal; color: #FFC23D; }
+  .couple { display: flex; align-items: center; gap: 12px; }
+  .avatar { width: 52px; height: 52px; display: flex; align-items: center; justify-content: center; font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 24px; color: #fff; position: relative; flex: none; }
+  .avatar.p1 { background: #F0533F; border-radius: 16px; }
+  .avatar.p2 { background: #12A594; border-radius: 50%; }
+  .avatar .piece { position: absolute; right: -5px; bottom: -5px; width: 22px; height: 22px; border-radius: 50%; background: #F6F4FB; display: flex; align-items: center; justify-content: center; }
+  .names { flex: 1; }
+  .names .who { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 700; font-size: 19px; line-height: 1.25; }
+  .names .who .c { color: #FF8A70; } .names .who .t { color: #5ED3C6; }
+  .names .vs { font-size: 13px; color: rgba(246,244,251,.72); margin-top: 2px; }
+  .scorebar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; margin-top: 12px; background: rgba(246,244,251,.16); }
+  .scorebar .a { background: #F0533F; width: 56%; } .scorebar .b { background: #12A594; width: 44%; }
+  .lidfoot { display: flex; gap: 10px; margin-top: 14px; }
+  .chip { display: flex; align-items: center; gap: 7px; background: rgba(246,244,251,.12); border: 1px solid rgba(246,244,251,.22); border-radius: 999px; padding: 8px 13px; font-size: 14px; font-weight: 700; }
+  .chip.gold { background: #FFC23D; color: #241B3A; border-color: #FFC23D; }
+
+  .body { flex: 1; overflow: hidden; padding: 20px 24px 0; }
+  .section-label { font-size: 13px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #6E6884; margin: 0 0 10px 2px; }
+
+  /* --- Featured game: wide paper tile --- */
+  .featured { background: #FFFDF8; border: 1.5px solid #E7E1F0; border-radius: 28px; padding: 18px 20px; display: flex; gap: 16px; align-items: center; box-shadow: 0 10px 24px rgba(36,27,58,.08); }
+  .featured .xo { width: 96px; height: 96px; flex: none; background: #F6F4FB; border-radius: 20px; display: flex; align-items: center; justify-content: center; }
+  .featured h2 { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 800; font-size: 26px; line-height: 1.05; }
+  .featured p { font-size: 14px; color: #5B5470; margin: 5px 0 12px; line-height: 1.4; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 22px; border-radius: 999px; font-family: 'Figtree', sans-serif; font-weight: 800; font-size: 16px; border: none; }
+  .btn.coral { background: #BE3A22; color: #fff; }
+  .btn.ghost { background: transparent; color: #241B3A; border: 2px solid #241B3A; }
+
+  /* --- Quick duels: two medium tiles --- */
+  .duels { display: flex; gap: 12px; margin-top: 20px; }
+  .duel { flex: 1; background: #fff; border: 1.5px solid #E7E1F0; border-radius: 24px; padding: 16px; box-shadow: 0 6px 16px rgba(36,27,58,.05); }
+  .duel .ic { width: 52px; height: 52px; border-radius: 16px; display: flex; align-items: center; justify-content: center; margin-bottom: 10px; }
+  .duel .ic.coral { background: #FDE9E5; } .duel .ic.teal { background: #E2F4F1; }
+  .duel h3 { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 700; font-size: 18px; line-height: 1.15; }
+  .duel p { font-size: 13px; color: #5B5470; margin-top: 3px; }
+
+  /* --- Thinkers: list rows, not a card grid --- */
+  .rows { margin-top: 20px; }
+  .row { display: flex; align-items: center; gap: 14px; background: #fff; border: 1.5px solid #E7E1F0; border-radius: 20px; padding: 12px 16px 12px 12px; margin-bottom: 10px; }
+  .row .ic { width: 48px; height: 48px; border-radius: 14px; display: flex; align-items: center; justify-content: center; flex: none; }
+  .row .ic.teal { background: #E2F4F1; } .row .ic.coral { background: #FDE9E5; } .row .ic.gold { background: #FDF3D7; }
+  .row .txt { flex: 1; }
+  .row h3 { font-family: 'Bricolage Grotesque', sans-serif; font-weight: 700; font-size: 17px; }
+  .row p { font-size: 13px; color: #5B5470; }
+  .row .min { font-size: 13px; font-weight: 700; color: #0B7C6F; white-space: nowrap; }
+  .all-link { text-align: center; font-size: 15px; font-weight: 700; color: #BE3A22; margin-top: 4px; }
+
+  /* --- Bottom nav --- */
+  .nav { flex: none; height: 78px; background: #fff; border-top: 1.5px solid #E7E1F0; display: flex; padding: 10px 12px 18px; }
+  .nav .item { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: #8A84A0; }
+  .nav .item.on { color: #BE3A22; }
+  .nav .item .dot { width: 5px; height: 5px; border-radius: 50%; background: #BE3A22; }
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="statusbar"><span>9:41</span>
+    <svg width="76" height="16" viewBox="0 0 76 16" fill="#241B3A"><rect x="0" y="9" width="4" height="7" rx="1"/><rect x="6" y="6" width="4" height="10" rx="1"/><rect x="12" y="3" width="4" height="13" rx="1"/><rect x="18" y="0" width="4" height="16" rx="1"/><path d="M30 8a10 10 0 0 1 14 0l-2 2.4a7 7 0 0 0-10 0L30 8z" /><path d="M33.5 11.5a5 5 0 0 1 7 0l-2 2.4a2 2 0 0 0-3 0l-2-2.4z"/><rect x="52" y="2" width="20" height="12" rx="3.5" fill="none" stroke="#241B3A" stroke-width="1.5"/><rect x="54" y="4" width="14" height="8" rx="1.5"/><rect x="73" y="6" width="2.5" height="4" rx="1"/></svg>
+  </div>
+
+  <div class="lid">
+    <div class="eyebrow">DuoPlay · Tonight</div>
+    <h1>You two, <em>game on.</em></h1>
+    <div class="couple">
+      <div class="avatar p1">M<span class="piece"><svg width="13" height="13" viewBox="0 0 13 13"><path d="M2 2l9 9M11 2l-9 9" stroke="#F0533F" stroke-width="2.6" stroke-linecap="round"/></svg></span></div>
+      <div class="avatar p2">P<span class="piece"><svg width="13" height="13" viewBox="0 0 13 13"><circle cx="6.5" cy="6.5" r="4.4" fill="none" stroke="#12A594" stroke-width="2.6"/></svg></span></div>
+      <div class="names">
+        <div class="who"><span class="c">Muhammad</span> vs <span class="t">Partner</span></div>
+        <div class="vs">14 wins · 11 wins · 3 draws</div>
+      </div>
+    </div>
+    <div class="scorebar"><div class="a"></div><div class="b"></div></div>
+    <div class="lidfoot">
+      <span class="chip"><svg width="16" height="16" viewBox="0 0 24 24" fill="#FFC23D"><path d="M12 2c1 4-4 6-4 10a4 4 0 0 0 8 0c0-2-1-3-1-3s3 2 3 5a6 6 0 0 1-12 0C6 8 12 6 12 2z"/></svg>12-day streak</span>
+      <span class="chip gold"><svg width="16" height="16" viewBox="0 0 24 24" fill="#241B3A"><path d="M12 21s-7.5-4.6-9.5-9C1 8.5 3 5 6.5 5c2 0 3.5 1 4.5 2.5l1 1.4 1-1.4C14 6 15.5 5 17.5 5 21 5 23 8.5 21.5 12c-2 4.4-9.5 9-9.5 9z"/></svg>128 hearts</span>
+    </div>
+  </div>
+
+  <div class="body">
+    <div class="section-label">Featured tonight</div>
+    <div class="featured">
+      <div class="xo"><svg width="72" height="72" viewBox="0 0 72 72"><path d="M14 14l20 20M34 14L14 34" stroke="#F0533F" stroke-width="7" stroke-linecap="round"/><circle cx="50" cy="50" r="13" fill="none" stroke="#12A594" stroke-width="7"/><path d="M14 50l10 10M24 50l-10 10" stroke="#F0533F" stroke-width="5" stroke-linecap="round" opacity=".45"/></svg></div>
+      <div>
+        <h2>Tic Tac Toe</h2>
+        <p>3 in a row · 2 min · Best of 3.<br>Your most-played duel.</p>
+        <button class="btn coral">Play now</button>
+      </div>
+    </div>
+
+    <div class="duels">
+      <div class="duel">
+        <div class="ic coral"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#BE3A22" stroke-width="2.2" stroke-linecap="round"><circle cx="6" cy="7" r="2.6"/><circle cx="6" cy="17" r="2.6"/><path d="M8.2 8.8L20 19M8.2 15.2L20 5"/></svg></div>
+        <h3>Rock Paper Scissors</h3><p>Best of 5 · 2 min</p>
+      </div>
+      <div class="duel">
+        <div class="ic teal"><svg width="30" height="30" viewBox="0 0 24 24" fill="#0B7C6F" stroke-width="2.2" stroke-linejoin="round"><path d="M13 2L4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg></div>
+        <h3>Reaction Race</h3><p>Wait for green · 2 min</p>
+      </div>
+    </div>
+
+    <div class="rows">
+      <div class="section-label">Thinkers</div>
+      <div class="row">
+        <div class="ic teal"><svg width="28" height="28" viewBox="0 0 24 24"><circle cx="5" cy="12" r="3.2" fill="none" stroke="#0B7C6F" stroke-width="2"/><circle cx="12" cy="12" r="3.2" fill="#12A594"/><circle cx="19" cy="12" r="3.2" fill="none" stroke="#0B7C6F" stroke-width="2"/><circle cx="12" cy="5" r="1.6" fill="#12A594" opacity=".55"/></svg></div>
+        <div class="txt"><h3>Four in a Row</h3><p>Drop discs, connect four</p></div>
+        <span class="min">5 min</span>
+      </div>
+      <div class="row">
+        <div class="ic gold"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#8A6D00" stroke-width="2" stroke-linecap="round"><path d="M4 20L14 4l6 16-6-2-4 2-6 0z"/><path d="M14 4l2-2M14 4l-2 1"/></svg></div>
+        <div class="txt"><h3>Sea Battle</h3><p>Hunt your partner&rsquo;s fleet</p></div>
+        <span class="min">12 min</span>
+      </div>
+      <div class="all-link">See all 16 games &rsaquo;</div>
+    </div>
+  </div>
+
+  <div class="nav">
+    <div class="item on"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#BE3A22" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 20v-9z"/><path d="M9.5 21v-7h5v7"/></svg>Home<span class="dot"></span></div>
+    <div class="item"><svg width="26" height="26" viewBox="0 0 24 24" fill="#8A84A0"><path d="M12 2c1 4-4 6-4 10a4 4 0 0 0 8 0c0-2-1-3-1-3s3 2 3 5a6 6 0 0 1-12 0C6 8 12 6 12 2z"/></svg>Streak</div>
+    <div class="item"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#8A84A0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h11a3 3 0 0 1 3 3v13l-3.5-2.5L12 18l-3.5-2L5 18V4z"/><path d="M9 8h6M9 12h4"/></svg>Notes</div>
+    <div class="item"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#8A84A0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/><path d="M8.5 12h.01M12 12h.01M15.5 12h.01"/></svg>Chat</div>
+    <div class="item"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#8A84A0" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>Profile</div>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DuoPlay backup rules (Phase 7) — Auto Backup (Android 6+) and
+     key/value backup. Referenced from AndroidManifest.xml via
+     android:fullBackupContent.
+
+     What the app stores, and why it is excluded:
+     - datastore/ — DataStore preferences (duoplay_prefs): the local
+       profile id + name, pair id, partner id + name, per-profile
+       hearts balances, owned themes, daily claims and streak
+       counters. It ALSO holds the Supabase session
+       token: supabase-kt persists its auth session in a DataStore
+       file of its own, whose exact name is managed by the library —
+       so the whole datastore/ directory is excluded rather than one
+       filename, and a restored backup can never resurrect a session
+       token or another user's local account data on a new device.
+     - databases/ — the Room cache (duoplay.db + wal/shm): offline
+       matches, notes, chat, hearts, treats, dares and restores, plus
+       WorkManager's internal database (reminder work). Restoring a
+       stale cache could resurrect data the user deleted (including
+       after account deletion) and re-fire old reminders.
+     - files/ and shared_prefs/ are NOT excluded: the app writes no
+       account data there (no SharedPreferences files exist; the
+       fonts under assets/ are read-only resources, not backup data).
+
+     Effect: after a restore the user signs in again and the app
+     re-syncs from Supabase (or starts a fresh offline profile).
+     Theme/appearance settings live in datastore/ too, so they also
+     reset to defaults — an accepted trade-off for never restoring a
+     session token. -->
+<full-backup-content>
+    <exclude domain="datastore" path="." />
+    <exclude domain="database" path="." />
+</full-backup-content>

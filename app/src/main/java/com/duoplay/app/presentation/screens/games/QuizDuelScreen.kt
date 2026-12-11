@@ -1,15 +1,16 @@
 package com.duoplay.app.presentation.screens.games
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -28,7 +30,16 @@ import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.PlayerId
+import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.presentation.viewmodel.GameViewModel
+import com.duoplay.app.presentation.components.AnswerButton
+import com.duoplay.app.presentation.components.AnswerState
+import com.duoplay.app.presentation.components.DuoButton
+import com.duoplay.app.presentation.components.DuoFilterChip
+import com.duoplay.app.presentation.components.PaperBoardCard
+import com.duoplay.app.presentation.components.PlayerSide
+import com.duoplay.app.presentation.components.rememberGatedHaptics
+import com.duoplay.app.presentation.viewmodel.OnlineConnectionState
 import kotlinx.coroutines.delay
 import java.util.UUID
 
@@ -42,20 +53,42 @@ fun QuizDuelScreen(
     mode: GameMode,
     onExit: () -> Unit,
     viewModel: GameViewModel = hiltViewModel(),
+    /**
+     * Called once when the game ends, with the winner (null for a
+     * draw), the two scores and the detail line for the full-screen
+     * result (Phase 6: the old EndGameDialog is gone). Defaults to a
+     * no-op so previews and tests can omit it.
+     */
+    onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    // Phase 5: settings-gated haptics — off means no vibration anywhere.
+    val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
+    val recordError by viewModel.recordError.collectAsState()
+    val nameOne by viewModel.playerOneName.collectAsState()
+    val nameTwo by viewModel.playerTwoName.collectAsState()
+    val onlineConnection by viewModel.onlineConnection.collectAsState()
+    // Phase 6: whether the result screen asked for a rematch
+    // (see GameViewModel.rematchRequested). Read at composition
+    // time, so the record effect, the restart effect and the
+    // result navigation below all agree about a rematch return.
+    val rematchRequested by viewModel.rematchRequested.collectAsState()
     val engine = remember { QuizDuelEngine() }
     var effectiveMode by remember { mutableStateOf(mode) }
     var category by remember { mutableStateOf(QuizCategory.GENERAL) }
-    var questions by remember { mutableStateOf(engine.questionsFor(QuizCategory.GENERAL, 10, System.currentTimeMillis())) }
-    var index by remember { mutableStateOf(0) }
-    var scoreOne by remember { mutableStateOf(0) }
-    var scoreTwo by remember { mutableStateOf(0) }
+    // The question set is deterministic for a seed, so the seed (not
+    // the questions) is what survives rotation and process death
+    // (Phase 4 item 9): on restore the same ten questions come back.
+    var questionSeed by rememberSaveable { mutableStateOf(System.currentTimeMillis()) }
+    var questions by remember { mutableStateOf(engine.questionsFor(QuizCategory.GENERAL, 10, questionSeed)) }
+    var index by rememberSaveable { mutableStateOf(0) }
+    var scoreOne by rememberSaveable { mutableStateOf(0) }
+    var scoreTwo by rememberSaveable { mutableStateOf(0) }
     var phase by remember { mutableStateOf(QuizPhase.PLAYER_ONE) }
-    var selected by remember { mutableStateOf<Int?>(null) }
-    var questionStartMs by remember { mutableStateOf(System.currentTimeMillis()) }
-    var botAnswering by remember { mutableStateOf(false) }
-    var started by remember { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf<Int?>(null) }
+    var questionStartMs by rememberSaveable { mutableStateOf(System.currentTimeMillis()) }
+    var botAnswering by rememberSaveable { mutableStateOf(false) }
+    var started by rememberSaveable { mutableStateOf(false) }
 
     val question = questions.getOrNull(index)
     val duelOver = index >= questions.size
@@ -72,8 +105,11 @@ fun QuizDuelScreen(
     // question; only the fact they answered is shown before that.
     val onlineMoves by viewModel.onlineMoves.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
-    var onlineMatchId by remember { mutableStateOf<String?>(null) }
-    var onlineSetupSentFor by remember { mutableStateOf<String?>(null) }
+    // The SERVER match id (same on both phones), from the ViewModel —
+    // never a client-generated id. The host derives the setup seed
+    // from it, so both devices build the identical question list.
+    val onlineMatchId by viewModel.onlineMatchId.collectAsState()
+    var onlineSetupSentFor by rememberSaveable { mutableStateOf<String?>(null) }
     val onlineSetup = remember(onlineMoves) {
         onlineMoves.mapNotNull { engine.setupFromJson(it.moveJson) }.firstOrNull()
     }
@@ -128,6 +164,8 @@ fun QuizDuelScreen(
         onlineReplay?.answers?.get(q)?.containsKey(PlayerId.TWO) == true
     }
 
+    // The record is only a template (pair + game): its id is ignored
+    // — the server returns the real match id (see GameViewModel).
     fun onlineRecord(): MatchRecord = MatchRecord(
         id = UUID.randomUUID().toString(),
         pairId = "local",
@@ -141,7 +179,6 @@ fun QuizDuelScreen(
 
     fun startOnlineMatch() {
         val record = onlineRecord()
-        onlineMatchId = record.id
         onlineSetupSentFor = null
         viewModel.setOnlineTurnMode(true)
         viewModel.startOnlineMatch(record)
@@ -207,14 +244,6 @@ fun QuizDuelScreen(
         }
     }
 
-    // Declared before the bot effect below, which calls it.
-    fun advance() {
-        index++
-        selected = null
-        phase = QuizPhase.PLAYER_ONE
-        questionStartMs = System.currentTimeMillis()
-    }
-
     // Bot answers the same question after a pause.
     LaunchedEffect(phase, index) {
         if (effectiveMode == GameMode.BOT && phase == QuizPhase.PLAYER_TWO && question != null && started) {
@@ -230,7 +259,15 @@ fun QuizDuelScreen(
         }
     }
 
+    fun advance() {
+        index++
+        selected = null
+        phase = QuizPhase.PLAYER_ONE
+        questionStartMs = System.currentTimeMillis()
+    }
+
     fun answer(optionIndex: Int) {
+        haptics.tap()
         if (effectiveMode == GameMode.ONLINE) {
             val q = onlineDisplayQ ?: return
             if (onlineReplay?.answers?.get(q)?.containsKey(onlineActor) == true) return
@@ -270,7 +307,8 @@ fun QuizDuelScreen(
             startOnlineMatch()
             return
         }
-        questions = engine.questionsFor(category, 10, System.currentTimeMillis())
+        questionSeed = System.currentTimeMillis()
+        questions = engine.questionsFor(category, 10, questionSeed)
         index = 0
         scoreOne = 0
         scoreTwo = 0
@@ -286,6 +324,18 @@ fun QuizDuelScreen(
     val displayDuelOver = if (effectiveMode == GameMode.ONLINE) onlineDuelOver else duelOver
     val displayWinner = if (effectiveMode == GameMode.ONLINE) onlineWinner else winner
 
+    // Phase 6: returning from the full-screen result via Rematch
+    // restarts the game (the old EndGameDialog's Rematch did this
+    // inline). This runs before the scaffold content below, so the
+    // finished board is reset before the result navigation could
+    // re-fire on return.
+    LaunchedEffect(rematchRequested) {
+        if (rematchRequested) {
+            viewModel.clearRematchRequest()
+            startGame()
+        }
+    }
+
     val turnText = when {
         effectiveMode == GameMode.ONLINE && onlineSetup == null -> "Waiting for the duel to start"
         effectiveMode == GameMode.ONLINE && onlineDuelOver -> "Duel finished"
@@ -293,38 +343,63 @@ fun QuizDuelScreen(
             "You answered all $onlineCount questions. Waiting for your partner to finish."
         effectiveMode == GameMode.ONLINE -> {
             val q = onlineDisplayQ ?: 0
-            "Question ${q + 1} of $onlineCount. Player One answered $onlineAnsweredOne, Player Two answered $onlineAnsweredTwo."
+            "Question ${q + 1} of $onlineCount. $nameOne answered $onlineAnsweredOne, $nameTwo answered $onlineAnsweredTwo."
         }
         !started -> "Pick a category, then start the duel"
         duelOver -> "Duel finished"
-        phase == QuizPhase.PLAYER_ONE -> "Player One: answer question ${index + 1} of ${questions.size}"
+        phase == QuizPhase.PLAYER_ONE -> "$nameOne: answer question ${index + 1} of ${questions.size}"
         botAnswering -> "Bot is answering"
-        else -> "Player Two: answer question ${index + 1} of ${questions.size}"
+        else -> "$nameTwo: answer question ${index + 1} of ${questions.size}"
     }
 
     GameScreenScaffold(
+        recordError = recordError,
+        onRetryRecord = { viewModel.retryRecordMatch() },
+        onDismissRecordError = { viewModel.clearRecordError() },
         title = "Quiz Duel",
         scoreOne = displayScoreOne,
         scoreTwo = displayScoreTwo,
         turnText = turnText,
+        // Local play passes the phone between the players, so the
+        // TurnPill names whose answer is awaited. Online answers are
+        // simultaneous, so there is no current player.
+        turnPlayer = if (displayDuelOver || effectiveMode == GameMode.ONLINE || !started) {
+            null
+        } else if (phase == QuizPhase.PLAYER_ONE) {
+            PlayerSide.ONE
+        } else {
+            PlayerSide.TWO
+        },
+        turnPlayerName = if (phase == QuizPhase.PLAYER_ONE) {
+            nameOne
+        } else if (effectiveMode == GameMode.BOT) {
+            "Bot"
+        } else {
+            nameTwo
+        },
         mode = effectiveMode,
         onlineConfigured = onlineConfigured,
         isPartnerTurn = false,
+        playerOneName = nameOne,
+        playerTwoName = nameTwo,
+        onlineError = onlineConnection == OnlineConnectionState.ERROR,
         onPlayLocalInstead = { effectiveMode = GameMode.LOCAL },
         onBack = onExit,
         onRematch = { startGame() },
         onHome = onExit,
     ) {
+        val colors = DuoPlayThemeTokens.colors
         if (effectiveMode == GameMode.ONLINE) {
             if (onlineSetup == null) {
-                Text(
-                    text = "Waiting for the duel to start. The host sends the 10 shared questions when the match opens.",
+                Text(stringResource(R.string.quiz_duel_waiting_for_the_duel_to_start_the_host_s),
                     style = MaterialTheme.typography.bodyMedium,
+                    color = colors.bodyText,
                 )
             } else if (onlineDuelOver) {
                 Text(
-                    text = "Duel finished. Points: Player One $onlineScoreOne - $onlineScoreTwo Player Two.",
+                    text = "Duel finished. Points: $nameOne $onlineScoreOne - $onlineScoreTwo $nameTwo.",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = colors.bodyText,
                 )
             } else {
                 val onlineQuestion = onlineDisplayQ?.let { onlineQuestions.getOrNull(it) }
@@ -332,123 +407,165 @@ fun QuizDuelScreen(
                     val q = onlineDisplayQ!!
                     val myAnswer = onlineReplay?.answers?.get(q)?.get(onlineActor)
                     val partnerAnswer = onlineReplay?.answers?.get(q)?.get(onlinePartnerSlot)
-                    Text(text = onlineQuestion.question, style = MaterialTheme.typography.titleMedium)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Category: ${onlineQuestion.category.name.lowercase()}",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        onlineQuestion.options.forEachIndexed { optionIndex, option ->
-                            OutlinedButton(
-                                onClick = { answer(optionIndex) },
-                                enabled = myAnswer == null,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(option)
+                    // The question sits on a paper card; the chosen
+                    // answer is tinted correct (teal) or wrong (coral)
+                    // with the words to match, never colour alone.
+                    PaperBoardCard {
+                        Text(
+                            text = onlineQuestion.question,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.ink,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Category: ${onlineQuestion.category.name.lowercase()}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.bodyText,
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            onlineQuestion.options.forEachIndexed { optionIndex, option ->
+                                val answerState = when {
+                                    myAnswer?.choice == optionIndex &&
+                                        optionIndex == onlineQuestion.correctIndex -> AnswerState.Correct
+                                    myAnswer?.choice == optionIndex -> AnswerState.Wrong
+                                    else -> AnswerState.Default
+                                }
+                                AnswerButton(
+                                    text = option,
+                                    onClick = { answer(optionIndex) },
+                                    enabled = myAnswer == null,
+                                    state = answerState,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                         }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     if (myAnswer != null) {
+                        val correct = myAnswer.choice == onlineQuestion.correctIndex
                         Text(
-                            text = if (myAnswer.choice == onlineQuestion.correctIndex) {
+                            text = if (correct) {
                                 "Correct"
                             } else {
                                 "Wrong answer. The correct answer was ${onlineQuestion.options[onlineQuestion.correctIndex]}."
                             },
-                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if (correct) colors.playerTwoText else colors.playerOneText,
                         )
                         if (partnerAnswer != null) {
                             Text(
                                 text = "Partner chose ${onlineQuestion.options[partnerAnswer.choice]} - " +
                                     if (partnerAnswer.choice == onlineQuestion.correctIndex) "correct" else "wrong",
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = colors.bodyText,
                             )
                         } else {
-                            Text(
-                                text = "Partner has not answered this question yet.",
+                            Text(stringResource(R.string.quiz_duel_partner_has_not_answered_this_question_y),
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = colors.bodyText,
                             )
                         }
                     } else if (partnerAnswer != null) {
                         Text(
                             text = "Partner answered question ${q + 1}. Your answer is still hidden from them until you answer.",
                             style = MaterialTheme.typography.bodyMedium,
+                            color = colors.bodyText,
                         )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Player One answered $onlineAnsweredOne of $onlineCount. " +
-                            "Player Two answered $onlineAnsweredTwo of $onlineCount.",
+                        text = "$nameOne answered $onlineAnsweredOne of $onlineCount. " +
+                            "$nameTwo answered $onlineAnsweredTwo of $onlineCount.",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = colors.bodyText,
                     )
                 } else {
                     Text(
                         text = "You answered all $onlineCount questions. Waiting for your partner to finish the duel.",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = colors.bodyText,
                     )
                 }
             }
         } else if (!started) {
-            Text(text = "Category", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.quiz_duel_category), style = MaterialTheme.typography.titleMedium, color = colors.ink)
             Spacer(modifier = Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Five categories do not fit a 360 dp row, so the row
+            // scrolls horizontally instead of clipping the last chip.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
                 QuizCategory.entries.forEach { cat ->
-                    FilterChip(
+                    DuoFilterChip(
                         selected = category == cat,
                         onClick = { category = cat },
-                        label = { Text(cat.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                        label = cat.name.lowercase().replaceFirstChar { it.uppercase() },
                     )
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
-            Button(onClick = { startGame() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Start duel")
-            }
+            DuoButton(text = "Start duel", onClick = { startGame() }, modifier = Modifier.fillMaxWidth())
         } else if (question != null && !duelOver) {
-            Text(text = question.question, style = MaterialTheme.typography.titleMedium)
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(text = "Category: ${question.category.name.lowercase()}", style = MaterialTheme.typography.bodyMedium)
-            Spacer(modifier = Modifier.height(16.dp))
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                question.options.forEachIndexed { optionIndex, option ->
-                    val isSelected = selected == optionIndex
-                    OutlinedButton(
-                        onClick = { answer(optionIndex) },
-                        enabled = selected == null && !botAnswering &&
-                            !(phase == QuizPhase.PLAYER_TWO && effectiveMode == GameMode.BOT),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(option)
-                    }
-                    if (isSelected) {
-                        Text(
-                            text = if (optionIndex == question.correctIndex) "Correct" else "Wrong answer",
-                            color = MaterialTheme.colorScheme.primary,
+            PaperBoardCard {
+                Text(text = question.question, style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Category: ${question.category.name.lowercase()}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.bodyText,
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    question.options.forEachIndexed { optionIndex, option ->
+                        val isSelected = selected == optionIndex
+                        val answerState = when {
+                            isSelected && optionIndex == question.correctIndex -> AnswerState.Correct
+                            isSelected -> AnswerState.Wrong
+                            else -> AnswerState.Default
+                        }
+                        AnswerButton(
+                            text = option,
+                            onClick = { answer(optionIndex) },
+                            enabled = selected == null && !botAnswering &&
+                                !(phase == QuizPhase.PLAYER_TWO && effectiveMode == GameMode.BOT),
+                            state = answerState,
+                            modifier = Modifier.fillMaxWidth(),
                         )
+                        if (isSelected) {
+                            val correct = optionIndex == question.correctIndex
+                            Text(
+                                text = if (correct) "Correct" else "Wrong answer",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (correct) colors.playerTwoText else colors.playerOneText,
+                            )
+                        }
                     }
                 }
             }
         }
         if (displayDuelOver) {
-            EndGameDialog(
-                title = when (displayWinner) {
-                    PlayerId.ONE -> "Player One wins"
-                    PlayerId.TWO -> if (effectiveMode == GameMode.BOT) "Bot wins" else "Player Two wins"
-                    null -> "Draw"
-                },
-                subtitle = "Points: Player One $displayScoreOne - $displayScoreTwo Player Two.",
-                onRematch = { startGame() },
-                onHome = onExit,
-            )
+            // Phase 6: the game ends on the full-screen result, not a
+            // dialog. Fires once per finished game (LaunchedEffect
+            // keyed on Unit inside the game-over branch).
+            LaunchedEffect(Unit) {
+                // A rematch return restores the finished board:
+                // the result is already shown, so do not navigate again.
+                if (rematchRequested) return@LaunchedEffect
+                onGameOver(
+                    displayWinner,
+                    displayScoreOne,
+                    displayScoreTwo,
+                    "Points: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo.",
+                )
+            }
         }
     }
 }

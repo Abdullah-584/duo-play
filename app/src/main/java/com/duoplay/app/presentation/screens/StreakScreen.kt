@@ -1,6 +1,8 @@
 package com.duoplay.app.presentation.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,9 +38,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.duoplay.app.core.util.DateUtils
 import com.duoplay.app.domain.engine.StreakRestoreEngine
+import com.duoplay.app.presentation.components.NotificationPermissionDialogs
+import com.duoplay.app.presentation.components.rememberNotificationPermissionState
 import com.duoplay.app.presentation.viewmodel.HeartsViewModel
 import com.duoplay.app.presentation.viewmodel.HomeViewModel
 import com.duoplay.app.presentation.viewmodel.SettingsViewModel
@@ -63,7 +71,20 @@ fun StreakScreen(
     val heartsState by heartsViewModel.state.collectAsState()
     val reminder8pm by settingsViewModel.reminder8pm.collectAsState()
     val streak = homeState.streak
-    val today = LocalDate.now()
+    // Phase 5: turning the 8pm reminder on asks for the system
+    // POST_NOTIFICATIONS permission (Android 13+, targetSdk 36).
+    val context = LocalContext.current
+    val notificationPermission = rememberNotificationPermissionState()
+
+    // Refresh on return (Phase 4 item 10): the streak and the restore
+    // state change when games are played or restored elsewhere.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        homeViewModel.refresh()
+        heartsViewModel.refresh()
+    }
+    // A streak/daily day is a UTC calendar date (Phase 4 date rule):
+    // the month shown is the UTC month, matching the streak dates.
+    val today = LocalDate.parse(DateUtils.todayString())
     val month = YearMonth.from(today)
     val firstDay = month.atDay(1)
     // Monday-first offset: DayOfWeek value 1 (Mon) .. 7 (Sun)
@@ -80,10 +101,10 @@ fun StreakScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Streak") },
+                title = { Text(stringResource(R.string.streak)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
             )
@@ -103,13 +124,13 @@ fun StreakScreen(
                 Card(modifier = Modifier.weight(1f)) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(text = "${streak?.currentDays ?: 0}", style = MaterialTheme.typography.headlineLarge)
-                        Text(text = "Current streak (days)", style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.current_streak), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
                 Card(modifier = Modifier.weight(1f)) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(text = "${streak?.longestDays ?: 0}", style = MaterialTheme.typography.headlineLarge)
-                        Text(text = "Longest streak (days)", style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.longest_streak), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -120,8 +141,7 @@ fun StreakScreen(
                         text = "Streak freezes left: ${streak?.freezesLeft ?: 0}",
                         style = MaterialTheme.typography.titleMedium,
                     )
-                    Text(
-                        text = "A freeze saves your streak if you miss a day.",
+                    Text(stringResource(R.string.streak_a_freeze_saves_your_streak_if_you_miss_a),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -136,8 +156,7 @@ fun StreakScreen(
             )
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Restore your streak",
+                    Text(stringResource(R.string.streak_restore_your_streak),
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
@@ -147,8 +166,7 @@ fun StreakScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (restoreCheck.eligible) {
-                        Text(
-                            text = "Restore your streak from the missed day. Your streak continues from that day.",
+                        Text(stringResource(R.string.streak_restore_your_streak_from_the_missed_day),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Spacer(modifier = Modifier.height(8.dp))
@@ -175,7 +193,7 @@ fun StreakScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             TextButton(onClick = { heartsViewModel.clearMessage() }) {
-                                Text("Dismiss")
+                                Text(stringResource(R.string.chat_dismiss))
                             }
                         }
                     }
@@ -248,18 +266,22 @@ fun StreakScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(text = "8pm reminder", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "Get reminded at 8pm if you have not played today.",
+                    Text(stringResource(R.string.reminder_8pm_title), style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.streak_get_reminded_at_8pm_if_you_have_not_play),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Switch(
                     checked = reminder8pm,
-                    onCheckedChange = { settingsViewModel.setReminder8pm(it) },
+                    onCheckedChange = {
+                        if (it) notificationPermission.request(context)
+                        settingsViewModel.setReminder8pm(it)
+                    },
                 )
             }
         }
     }
+
+    NotificationPermissionDialogs(notificationPermission)
 }

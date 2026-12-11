@@ -1,11 +1,102 @@
-DuoPlay v1.5 — 2026-12-10
-Kapt fix: Supabase 3.1.4 -> 3.0.2 with Ktor 3.0.1. Room 2.6.1's kapt processor
-failed reading Kotlin 2.1.0 metadata (from supabase-kt 3.1.4's stdlib 2.1.20 /
-coroutines 1.10.1); 3.0.2 is the newest supabase-kt whose whole transitive tree
-is Kotlin 2.0 (3.0.3 adds Kotlin 2.1.0 support). No Supabase/Kotlin code changed.
-Toolchain (unchanged from v1.4): AGP 8.5.2, Gradle 8.12, Kotlin 2.0.21,
-compileSdk/targetSdk 34, minSdk 26, Room 2.6.1 via kapt, Hilt 2.57.2 via kapt.
-v1.3 themes.xml fix kept.
-Check: app/build.gradle.kts must contain "bom:3.0.2" and "8.5.2" and must NOT contain "gotrue", "9.1.1", "bom:3.9.0" or "bom:3.1.4".
-If your build still fails kaptDebugKotlin with a metadata version error, you are running an older folder — delete D:\duoplay and extract THIS zip fresh.
-Tests: 576/576 passing (standalone). No APK built on this machine — build in Android Studio on PC.
+DuoPlay v1.15 — AdMob / monetization removed (2026-12-11, at Muhammad's request).
+No ads anywhere now: deleted monetization/AdsManager.kt,
+monetization/ConsentManager.kt, core/util/InterstitialGate.kt,
+core/util/AdMobIds.kt, core/util/AdConsentPolicy.kt; removed the
+play-services-ads + UMP dependencies, the AdMob BuildConfig fields
+and manifest placeholder, the verifyReleaseAdMobIds Gradle task,
+the Home banner slot, the Rematch/Home interstitial gate and the
+finished-games/ad counters in PreferencesStore; Settings lost the
+"Privacy choices" row (the privacy-policy row stays) and
+MainActivity no longer gathers consent or initialises MobileAds.
+Tests: 818/818 standalone (InterstitialGateTest 8 + 12 AdMob/consent
+tests in Phase7ReleaseRulesTest deleted with the ads; the deletion
+confirmation + placeholder-link tests remain). The Hearts economy
+(earn/spend hearts, themes, treats, dares) is untouched — it is
+in-game currency, not monetization. No APK/AAB built on this
+machine — build on PC.
+
+DuoPlay v1.14 — post-v1.13 SQL fixes (2026-12-11 evening).
+No app-code change since v1.13-phase7. All three SQL suites now
+pass live against the real Supabase database (migrations 2-5
+applied live 2026-12-11 evening): tests_phase5.sql, tests_phase4.sql
+and tests_phase3.sql (T1-T20). Fixed along the way: two real
+restore_streak bugs (vestigial 0-365 validation removed; the
+already_restored check moved before the eligibility checks), the
+tests_phase5 harness split (survivor assertions run as the
+survivor), the tests_phase3 harness (internal-write flag reset to
+'off' at the start of every authenticated block — the SQL Editor
+runs a pasted script as one transaction), and T13b/T14b corrected
+(direct treat/dare updates are revoked for clients by design; only
+the server functions change status). Unit tests still 838/838
+standalone. No APK/AAB built on this machine — build on PC.
+
+DuoPlay v1.13-phase7 — Phase 7 (2026-12-11) — FINAL PHASE, ALL 7 DONE
+Release readiness: AdMob IDs from BuildConfig (local.properties admob.*) with a
+Gradle release check that FAILS the release build on test IDs; UMP consent flow
+(user-messaging-platform 4.0.0) gating all ads + Privacy choices in Settings;
+privacy policy link (placeholder URL — Muhammad must host it) + server-side
+account deletion (delete_my_account in migration_phase5.sql, type DELETE to
+confirm, web deletion page draft in docs/account-deletion-page.md); release
+signing from untracked properties (no keystore created here — Muhammad creates
+his own with keytool); R8 + resource shrinking with an audited proguard-rules.pro
+(Firebase rules removed — not a dependency); Room v3 with real MIGRATION_2_3
+(matches.status) + schema export, destructive migration removed (v1 still
+rebuilds: schema never recorded, never shipped); backup rules excluding
+datastore/ (Supabase session token) and database/ (Room cache); 102 static
+strings + content descriptions moved to strings.xml, all icons labelled,
+WinScreen buttons grow at largest font scale. Tests: 838/838 passing
+(standalone; was 822/822 after Phase 6). SQL: all 8 files parse (pglast);
+new tests_phase5.sql for account deletion. No APK/AAB built on this machine —
+build in Android Studio on PC (assembleRelease / bundleRelease). Final zip:
+duoplay-kotlin-source.zip + duoplay-kotlin-source-v1.13.zip.
+Known limits: daily XP still unbanked; 5 boards still unencoded for
+rotation/process death; interpolated strings still in code (follow-up needing a
+Gradle build); UMP form needs an AdMob privacy message configured; lint +
+minified release bundle + all device checks are PC items (see README).
+
+DuoPlay v1.12-phase6 — Phase 6 (2026-12-11)
+Approved visual design implemented: tokens + Bricolage Grotesque/Figtree
+fonts bundled, 16 vector game icons + app icon + splash, shared components,
+rebuilt Home, restyled scaffold + all 16 boards, full-screen win screen
+(replacing EndGameDialog), Four in a Row / Sea Battle renames, shop themes
+restyle boards and pieces. Tests: 822/822 passing (standalone; was 759/759
+after Phase 5). No APK built on this machine — build in Android Studio on PC.
+No zip until all 7 phases are done.
+DuoPlay v1.11-phase5 — Phase 5 (2026-12-11)
+Phase 1 toolchain unchanged: AGP 9.1.1, Gradle 9.3.1, Kotlin 2.4.21,
+KSP 2.3.15, compileSdk/targetSdk 36, Compose BOM 2026.06.00, Room 2.8.5,
+Hilt 2.61, Supabase 3.8.0 + Ktor 3.5.1. WorkManager 2.12.0 added.
+Phase 5: half-built features — note reminders + daily 8pm reminder via
+WorkManager (one-time work per note, periodic daily work), POST_NOTIFICATIONS
+runtime permission flow with rationale + Settings fallback, reminder
+cancel/reschedule on note save/edit/delete, partner-push copy corrected
+(no push notifications exist or are promised); haptics on all 16 games
+through one settings-gated helper (off = no haptics anywhere) + win buzz
+in EndGameDialog, sound setting REMOVED (no sounds existed); duoplay://join/CODE
+deep link end to end incl. sign-in-first with the code preserved (MainActivity
+singleTop + onNewIntent, PendingDeepLink, pairing?code={code} route, auto-join
+once, real errors for invalid/expired/used codes); interstitials ONLY between
+games via EndGameDialog exits with a frequency gate (never before 2 finished
+games, never in the first 60s of a session, at least 90s and 3 finished games
+between ads, counters persisted, navigation never blocked); rewarded ad
+REMOVED entirely (no UI ever offered it, no ad-reward economy existed).
+Database: NO change in Phase 5 — no migration_phase5.sql, schema.sql unchanged.
+Apply migration_phase2.sql then migration_phase3.sql then
+migration_phase4.sql in the Supabase SQL Editor before shipping this
+build, then run the SQL test files. None of this was run against the
+live database.
+Known limits: daily XP is computed but never banked (no Profile.xp
+write path or server XP function yet — hearts only); item 9 partial
+(Battleship, Couple Quiz, Draw and Guess, Reaction, Word Duel boards
+do not snapshot-encode — rotation/process death restarts the board,
+scores survive); read failures are invisible by interface design
+(reads return plain values, Supabase impls swallow errors as empty
+lists). Still needs a device/live backend: real notification delivery,
+permission dialogs, deep link cold start + sign-in-first on a real
+phone, real AdMob interstitial behaviour, two-phone checks.
+Check: app/build.gradle.kts must contain "9.1.1", "compileSdk = 36",
+"bom:3.8.0" and "ksp(" and must NOT contain "kapt", "gotrue" or "8.5.2".
+Minimum Android Studio: Panda 3 | 2025.3.3 (Patch 1 recommended).
+Tests: 759/759 passing (standalone; was 723/723 after Phase 4).
+No APK built on this machine — build in Android Studio on PC.
+No zip until all 7 phases are done.

@@ -38,7 +38,9 @@ done
 (The saved script is `/tmp/duoplay_test.sh` on the build VM only; it is not
 part of the zip. It also prints a per-class line and a TOTAL count.)
 
-### Result: 576/576 PASS, 0 failures (updated 2026-12-09 — all 15 remaining games wired for live play + simultaneous-collision handling)
+### Result: 818/818 PASS, 0 failures (updated 2026-12-11 — AdMob removed: InterstitialGateTest (8) and the 12 AdMob/consent tests in Phase7ReleaseRulesTest were deleted with the ads, so the total fell from 838 to 818. Phase 7 had added 16 tests in Phase7ReleaseRulesTest — AdMob test-ID detection 5, release validation 3, effective-ID fallback 1, consent gate 3, delete confirmation 3, app-link placeholders 1; only the last 4 remain. Previous total 822/822 after Phase 6 on 2026-12-11)
+
+Phase 5 added 36 tests (ReminderSchedulingTest 9, JoinDeepLinkTest 9, InterstitialGateTest 8, HapticsPolicyTest 2, DeepLinkRoutingTest 8) and Phase 6 added 63 (tokens/contrast, win-result mapping, home game picker, Tic Tac Toe board UI, title renames, board helpers, theme readability) — the per-class table below was last fully reconciled at 723 (Phase 4); the running total above is the authoritative number. No existing test was weakened or deleted in any phase — except the AdMob removal on 2026-12-11, which deleted InterstitialGateTest (8) and 12 AdMob/consent tests in Phase7ReleaseRulesTest together with the ads themselves.
 
 | Test class | Tests |
 |---|---|
@@ -75,6 +77,7 @@ part of the zip. It also prints a per-class line and a TOTAL count.)
 | TicTacToeOnlineJsonTest | 4 |
 | LocalLiveMatchRepositoryTest | 6 |
 | OnlineMatchRecordTest | 13 |
+| ServerMatchFlowTest | 12 |
 | ConnectFourOnlineJsonTest | 7 |
 | GomokuOnlineJsonTest | 7 |
 | DotsAndBoxesOnlineTest | 6 |
@@ -91,7 +94,26 @@ part of the zip. It also prints a per-class line and a TOTAL count.)
 | ReactionOnlineTest | 11 |
 | CoupleQuizOnlineTest | 9 |
 | OnlineCollisionTest | 7 |
-| **Total** | **576** |
+| AuthValidationTest | 4 |
+| AuthRoutingTest | 5 |
+| AuthSessionTest | 4 |
+| SupabaseIdGuardTest | 11 |
+| PlayerNamesTest | 6 |
+| LocalPairFactoryTest | 8 |
+| PairSerializationTest | 3 |
+| OnlinePlayerSlotsTest | 8 |
+| ChatMessageMergeTest | 6 |
+| OnlineMatchResultOnceTest | 9 |
+| EconomyServerRulesTest | 10 |
+| StreakSyncTest | 10 |
+| MatchRecordStatsBotTest | 8 |
+| HeartsEngineBotPartnerTest | 7 |
+| ScoreboardBotWinsTest | 8 |
+| SupabaseIdGuardCaseTest | 5 |
+| DailyProgressTest | 9 |
+| GameBoardSnapshotTest | 14 |
+| Phase7ReleaseRulesTest (Phase 7; 12 AdMob/consent tests removed with the ads, 2026-12-11) | 4 |
+| **Total (standalone run, 2026-12-11, after AdMob removal)** | **818** |
 
 Each engine test covers win/scoring detection, draw (where applicable),
 illegal-move rejection (state unchanged), bot-move legality, and new-game
@@ -183,11 +205,80 @@ buffered move is not, and both devices end up holding both moves.
    and send. 7 tests added (`OnlineCollisionTest`); the fix is
    unit-tested at the sync level only and has not been observed on two
    real devices yet.
+7. **Joiner could never move in strict games (real bug, found in the
+   Phase 2 workstream 4 audit, 2026-12-11):** `GameViewModel.
+   expectedPlayerFor` used "my partner" for odd sequences, which is
+   TWO on the inviter's phone but ONE on the joiner's phone — so the
+   joiner's own moves at odd sequences rejected as WRONG_PLAYER while
+   the turn indicator (driven by last-move parity) correctly said it
+   was their turn. The move was dropped silently and the boards
+   diverged. Fixed by deriving the odd-sequence player from the
+   starting player (`OnlinePlayerSlots.expectedPlayerForSequence`).
+   8 tests added (`OnlinePlayerSlotsTest`), including a two-phone
+   agreement test and the exact failing case (joiner moves at
+   sequence 1); the fix itself lives in `GameViewModel`, which the
+   standalone run cannot compile, so it needs the two-device check.
+8. **Online result written twice, hearts credited twice (real bug,
+   found in the Phase 2 workstream 4 audit, 2026-12-11):** both phones
+   called `recordMatch` for the same match, and
+   `SupabaseMatchRepository.updateMatchResult` upserted winner/scores
+   unconditionally before `end_match` — so the second phone could
+   overwrite the first phone's result (the two phones do not always
+   compute it at the same moment), and both phones awarded hearts for
+   both players with no idempotency, crediting each player twice.
+   Fixed with the result-once rule (only the slot-ONE phone writes an
+   online result: `OnlineMatchRecorder.isResultWriter`) plus a
+   first-writer-wins guard in `updateMatchResult`
+   (`OnlineMatchRecorder.shouldWriteResult`: only a missing or
+   `'active'` row accepts a result). 9 tests added
+   (`OnlineMatchResultOnceTest`); the repositories and the
+   `GameViewModel` guard need the Gradle build and the two-device
+   check (one result row + one hearts credit per online game).
+9. **Word Duel showed the partner's guesses with feedback mid-round
+   (real bug, found in the Phase 2 workstream 4 audit, 2026-12-11):**
+   each guess leaks letter information about the shared word, so the
+   partner's guesses are now hidden until this device has finished
+   the round (solved it, or used all 6 attempts). Screen-only fix;
+   no new test (Compose screens are not covered standalone).
+
+The match-integrity tests (Phase 2 workstream 4, 2026-12-11) cover
+the pure-Kotlin decision logic: slot derivation from a pair (inviter
+ONE, joiner TWO, unknown id never ONE), strict turn alternation from
+the starting player, two-phone agreement on every sequence, same
+match id giving the same setup seed on two devices, chat merge
+dedupe by id (echo, re-delivery, out-of-order arrival, batch
+merge), and the result-once rule (slot ONE writes / slot TWO skips
+on two devices, single shared phone always writes, no-match-row
+always writes, LOCAL/BOT always write; no row or an active row
+accepts a result, a finished or abandoned row rejects one).
+
+The auth tests (Phase 2, 2026-12-11) cover the pure-Kotlin auth
+layers: email/password/display-name validation rules shared by the
+view models and the local repository, the launch routing decision
+(loading -> no destination yet, signed out -> auth, signed in ->
+home or onboarding), and the session model itself (Loading is not
+SignedOut; the typed `EmailConfirmationRequired` failure is
+distinguishable from a real error and carries the address).
+
+The offline tests (Phase 2, 2026-12-11) cover the pure-Kotlin
+offline layers: the Supabase id-guard rules (every placeholder in
+the rejected set, padded blanks, real uuids passing, null winner
+allowed as a draw, "ONE"/"TWO" winner labels rejected), player-name
+resolution (no pair, named local partner, viewer as player two,
+missing/blank partner name, no profile at all), the local-pair
+factory (two distinct real ids, both names carried, no invite code,
+existing pair id reused, fresh ids minted otherwise, already-paired
+check), and the `Pair` model change (partner name round-trips
+through JSON with its snake_case key, and a row written before the
+field existed still decodes with the name null). The first run of
+the guard tests caught a real bug: `requireRealWinnerId` rejected a
+null winner (a draw); the guard was fixed, not the test.
 
 ### What the standalone run does NOT cover
 
 Compose screens, Hilt wiring, Room, DataStore, Supabase repositories and
-AdMob cannot compile with standalone kotlinc (they import AndroidX / Hilt /
+Compose screens, Hilt wiring, Room, DataStore and Supabase repositories
+cannot compile with standalone kotlinc (they import AndroidX / Hilt /
 Supabase). They need the first Gradle build on a PC with the Android SDK:
 `./gradlew testDebugUnitTest` in Android Studio, then run the app on a
 device/emulator. See `README.md` for the exact Gradle failures recorded on
@@ -211,11 +302,109 @@ idempotent `SupabaseLiveMatchRepository.createOnlineMatch`): only the
 decision logic (`OnlineMatchRecorder`) and the in-memory upsert
 behaviour are covered standalone.
 
+The same applies to Phase 2 auth: `AuthScreen` /
+`ResetPasswordScreen`, `AuthViewModel` / `ResetPasswordViewModel`,
+`MainActivity` session gating, `DuoPlayNavHost` auth routes, and both
+auth repositories (`SupabaseAuthRepository`, `LocalAuthRepository`)
+are NOT covered by the standalone run — only the pure decision logic
+(`AuthValidation`, `AuthRouting`, `AuthSessionState`,
+`EmailConfirmationRequired`) is. The Supabase calls
+(`awaitInitialization`, `sessionStatus`, `resetPasswordForEmail`,
+`resendEmail`), the sign-up confirmation flow, the reset email, and
+session restore after process death all need the Gradle build plus a
+device and the live backend (see the manual checklist below, and the
+Phase 2 note in `README.md`).
+
+The same applies to Phase 2 offline mode: `OnboardingViewModel` /
+`OnboardingScreen`, `PairingViewModel` / `PairingScreen`,
+`GameViewModel`'s id resolution and online-start refusal,
+`HomeViewModel` / `StatsViewModel` name wiring, the `ChatViewModel` /
+`NotesViewModel` pairing prompts, the `GameScreenScaffold` error
+card, all 16 game screens' name wiring, `PreferencesStore` partner
+keys, both pairing repositories, both `ensureProfile`
+implementations, and every Supabase repository's guard wiring are
+NOT covered by the standalone run — only the pure rules
+(`SupabaseIdGuard`, `resolvePlayerNames`, `LocalPairFactory`, the
+`Pair` JSON shape) are. The DataStore persistence, the offline
+invite-code rejection in the repository, and the guard calls inside
+each Supabase method need the Gradle build plus a device (and the
+live backend for the Supabase side).
+
+The same applies to Phase 2 workstream 4 (match integrity, Realtime,
+chat): the slot fix in `GameViewModel.expectedPlayerFor`, the
+result-once writer guard in `GameViewModel.recordMatch`, the
+first-writer-wins guards in both `updateMatchResult` implementations,
+all three Supabase Realtime rewrites (server-side filters, awaited
+subscribe with timeout, `NonCancellable` unsubscribe, re-SUBSCRIBE
+catch-up), the `ChatViewModel` live collection, the `PairingViewModel`
+collect guard, the Tic Tac Toe replay-from-fresh change, the Word Duel
+partner-guess hiding, and the `ChatScreen` error line are NOT covered
+by the standalone run — only the pure decision logic is
+(`OnlinePlayerSlots`, `OnlineMatchRecorder.isResultWriter` /
+`shouldWriteResult`, `ChatMessageMerge`). The supabase-kt calls
+(`postgresChangeFlow` with `filter { eq(...) }`,
+`subscribe(blockUntilSubscribed = true)`, `channel.status`,
+`unsubscribe()`) were verified against the official supabase-kt
+reference and the generated API docs, not by compiling them; they need
+the first Gradle build on a PC, and the two-device behaviour (joiner
+moves in strict games, one result row + one hearts credit, reconnect
+catch-up, live chat echo appearing once) needs two real devices (see
+the Phase 2 workstream 4 note in `README.md`).
+
+The same applies to Phase 3 (database security): the economy rpc
+wiring in `SupabaseHeartsRepository` (the `@Serializable` rpc params,
+the `postgrest.rpc(...)` calls, the `decodeSingle<Int/String>` /
+`decodeList<RequestIdRow>` results, the `mapEconomyError` mapping),
+the one-step restore in `HeartsViewModel.restoreStreak` and the
+charge-first `recordRestore` in `LocalHeartsRepository` are NOT
+covered by the standalone run — only the pure mirror of the server
+amounts/reasons (`EconomyServerRules`, 10 tests) is. The rpc calls
+were written against the supabase-kt 3.8.0 API used elsewhere in the
+repo (`postgrest.rpc(name, params).decodeSingle<...>()`, as in
+`SupabaseMatchRepository`), not by compiling them; they need the
+Gradle build on a PC, and the server side needs the live backend:
+apply `migration_phase3.sql`, run `supabase/tests_phase3.sql`, and
+apply `migration_phase4.sql` + `migration_phase5.sql` and run
+`supabase/tests_phase4.sql` and `supabase/tests_phase5.sql` (Phase 5:
+account deletion — own-data delete + partner promotion, sole-pair
+delete + no cross-user delete, unauthenticated rejected, double-delete
+is a no-op), and
+verify the two-phone economy flows (theme buy, treat/dare lifecycle,
+daily claim twice, streak restore) with exact balance checks.
+
 ## Manual checklist for the first PC run
 
 1. App launches, onboarding completes, pairing screen creates a code and
    shows a QR code.
-2. Each of the 16 games opens from Home, plays a full local 2-player game,
+2. Auth (Phase 2): fresh install with Supabase keys shows the auth
+   screen (not a flash of home); sign-up with an unconfirmed email
+   shows "check your email" with a resend button, the confirmation
+   link signs the account in, and sign-in then lands on onboarding
+   (first run) or home. Sign out from Settings returns to auth with
+   the back stack cleared (back does not re-enter the app). "Forgot
+   password?" sends the reset email and shows the sent state. Kill
+   and relaunch the app: a signed-in user goes straight to home (or
+   onboarding if never done) with no auth flash; a signed-out user
+   goes to auth. Repeat the sign-up / sign-in round trip in offline
+   mode (no Supabase keys): no confirmation step appears.
+2a. Offline mode (Phase 2): fresh install with no Supabase keys —
+   onboarding shows the "Your name" field prefilled from sign-in,
+   editing it and tapping Get Started persists the name (Profile
+   shows it afterwards); kill and relaunch, the name is still there.
+   Pairing shows "Add your partner by name" (no invite-code cards);
+   add a partner by name and Home shows "Playing together with
+   \<name\>"; a game screen shows both names in the score header,
+   turn text and result dialog; Stats shows the names. Play a full
+   local game: the winner's hearts rise, the loser still earns 1,
+   the streak increments, the result appears in Stats with the win
+   attributed to the right player (not a draw). Treats and dares work
+   between the two named players; the Shop buys a theme with the
+   local balance. With Supabase keys added and no pair: picking
+   Online in the lobby shows "Couldn't start the online match" with
+   the pairing prompt; Chat and Notes show the "Pair with your
+   partner" prompt with a working Pair now button; no placeholder id
+   appears in the Supabase tables.
+3. Each of the 16 games opens from Home, plays a full local 2-player game,
    shows the win/draw dialog, Rematch works, and the result appears in Stats.
 3. Bot mode works for the 13 bot games; difficulty changes the bot's play.
 4. Streak increments after one game per day; calendar shows the streak.

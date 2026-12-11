@@ -15,6 +15,7 @@ import com.duoplay.app.domain.model.REASON_DAILY_CHALLENGE
 import com.duoplay.app.domain.model.REASON_DAILY_TASK
 import com.duoplay.app.domain.model.REASON_DARE_REWARD
 import com.duoplay.app.domain.model.REASON_DARE_SEND
+import com.duoplay.app.domain.model.REASON_STREAK_RESTORE
 import com.duoplay.app.domain.model.REASON_THEME_PURCHASE
 import com.duoplay.app.domain.model.REASON_TREAT
 import com.duoplay.app.domain.model.StreakRestoreRecord
@@ -255,7 +256,20 @@ class LocalHeartsRepository @Inject constructor(
             .sortedByDescending { it.createdAtEpochMs }
     }
 
+    /**
+     * The single paid step of a streak restore: charge first, then
+     * record. Charging first means a failed spend (not enough hearts)
+     * never records a restore, and the caller (HeartsViewModel) no
+     * longer spends separately — the same one-step shape as the
+     * server's restore_streak function.
+     */
     override suspend fun recordRestore(record: StreakRestoreRecord): Result<Unit> {
+        val charged = spend(record.profileId, record.pairId, record.cost, REASON_STREAK_RESTORE)
+        if (charged.isFailure) {
+            return Result.failure(
+                charged.exceptionOrNull() ?: IllegalStateException("Could not charge for the streak restore."),
+            )
+        }
         restores.removeAll { it.id == record.id }
         restores.add(record)
         runCatching { db.streakRestoreDao().insert(record.toEntity()) }

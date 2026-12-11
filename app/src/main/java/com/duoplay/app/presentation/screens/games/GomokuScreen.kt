@@ -1,10 +1,11 @@
 package com.duoplay.app.presentation.screens.games
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -12,19 +13,32 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
+import com.duoplay.app.presentation.components.DuoPlayMotion
+import com.duoplay.app.presentation.components.PaperBoardCard
+import com.duoplay.app.presentation.components.PlayerSide
+import com.duoplay.app.presentation.components.rememberAnimationsEnabled
+import com.duoplay.app.presentation.components.rememberGatedHaptics
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.duoplay.app.core.util.GameBoardSnapshot
 import com.duoplay.app.domain.engine.GomokuEngine
 import com.duoplay.app.domain.engine.GomokuMove
 import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.PlayerId
+import com.duoplay.app.core.theme.DuoPlayThemeTokens
+import com.duoplay.app.core.util.gomokuWinningLine
+import com.duoplay.app.core.util.gridLastMove
 import com.duoplay.app.presentation.viewmodel.GameViewModel
+import com.duoplay.app.presentation.viewmodel.OnlineConnectionState
 import kotlinx.coroutines.delay
 import java.util.UUID
 
@@ -33,15 +47,40 @@ fun GomokuScreen(
     mode: GameMode,
     onExit: () -> Unit,
     viewModel: GameViewModel = hiltViewModel(),
+    /**
+     * Called once when the game ends, with the winner (null for a
+     * draw), the two scores and the detail line for the full-screen
+     * result (Phase 6: the old EndGameDialog is gone). Defaults to a
+     * no-op so previews and tests can omit it.
+     */
+    onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
     val session = viewModel.session
     val engine = remember { GomokuEngine() }
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
+    val recordError by viewModel.recordError.collectAsState()
+    val nameOne by viewModel.playerOneName.collectAsState()
+    val nameTwo by viewModel.playerTwoName.collectAsState()
+    val onlineConnection by viewModel.onlineConnection.collectAsState()
+    // Phase 6: whether the result screen asked for a rematch
+    // (see GameViewModel.rematchRequested). Read at composition
+    // time, so the record effect, the restart effect and the
+    // result navigation below all agree about a rematch return.
+    val rematchRequested by viewModel.rematchRequested.collectAsState()
     var effectiveMode by remember { mutableStateOf(mode) }
-    var state by remember { mutableStateOf(engine.newGame()) }
-    var scoreOne by remember { mutableStateOf(0) }
-    var scoreTwo by remember { mutableStateOf(0) }
-    val haptics = LocalHapticFeedback.current
+    // Board survives rotation and process death (Phase 4 item 9):
+    // the board encodes to one String that rememberSaveable persists.
+    // A corrupt snapshot restarts the game instead of crashing.
+    var state by rememberSaveable(
+        stateSaver = Saver(
+            save = { GameBoardSnapshot.encodeGomoku(it.value) },
+            restore = { mutableStateOf(GameBoardSnapshot.decodeGomoku(it) ?: engine.newGame()) },
+        ),
+    ) { mutableStateOf(engine.newGame()) }
+    var scoreOne by rememberSaveable { mutableStateOf(0) }
+    var scoreTwo by rememberSaveable { mutableStateOf(0) }
+    // Phase 5: settings-gated haptics — off means no vibration anywhere.
+    val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
 
     // Live online play (strict turn mode: turns alternate by sequence
     // parity, same as Tic Tac Toe — see README, "Live online play").
@@ -96,7 +135,7 @@ fun GomokuScreen(
     val gameOver = winner != null || isDraw
 
     LaunchedEffect(gameOver) {
-        if (gameOver) {
+        if (gameOver && !rematchRequested) {
             if (winner == PlayerId.ONE) scoreOne++ else if (winner == PlayerId.TWO) scoreTwo++
             viewModel.recordMatch(winner, scoreOne, scoreTwo)
         }
@@ -119,36 +158,89 @@ fun GomokuScreen(
         }
     }
 
+    // Phase 6: returning from the full-screen result via Rematch
+    // restarts the game (the old EndGameDialog's Rematch did this
+    // inline). This runs before the scaffold content below, so the
+    // finished board is reset before the result navigation could
+    // re-fire on return.
+    LaunchedEffect(rematchRequested) {
+        if (rematchRequested) {
+            viewModel.clearRematchRequest()
+            reset()
+        }
+    }
+
     val turnText = when {
-        gameOver && winner != null -> if (winner == PlayerId.ONE) "Player One wins" else "Player Two wins"
+        gameOver && winner != null -> if (winner == PlayerId.ONE) "$nameOne wins" else "$nameTwo wins"
         gameOver -> "Board full. Draw."
         effectiveMode == GameMode.ONLINE && onlineConfigured ->
             if (onlineIsMyTurn) "Your move" else "Waiting for your partner"
-        state.currentPlayer == PlayerId.ONE -> "Player One to place (gold)"
-        else -> if (effectiveMode == GameMode.BOT) "Bot is thinking (coral)" else "Player Two to place (coral)"
+        state.currentPlayer == PlayerId.ONE -> "$nameOne to place (filled disc)"
+        else -> if (effectiveMode == GameMode.BOT) "Bot is thinking (ring)" else "$nameTwo to place (ring)"
+    }
+
+    // Phase 6 board: the last move (for the placement pop) is the
+    // one cell that filled since the previous board.
+    val animationsEnabled = rememberAnimationsEnabled()
+    var prevBoard by remember { mutableStateOf(state.board) }
+    val lastMove by remember(state.board) {
+        mutableStateOf(gridLastMove(prevBoard, state.board))
+    }
+    LaunchedEffect(state.board) { prevBoard = state.board }
+    val winningLine by remember(state.board) {
+        mutableStateOf(gomokuWinningLine(state.board))
+    }
+    val popScale = remember { Animatable(1f) }
+    LaunchedEffect(lastMove) {
+        if (lastMove == null || !animationsEnabled) {
+            popScale.snapTo(1f)
+            return@LaunchedEffect
+        }
+        popScale.snapTo(DuoPlayMotion.PLACEMENT_POP_PEAK)
+        popScale.animateTo(1f, tween(DuoPlayMotion.PLACEMENT_POP_MS))
     }
 
     GameScreenScaffold(
+        recordError = recordError,
+        onRetryRecord = { viewModel.retryRecordMatch() },
+        onDismissRecordError = { viewModel.clearRecordError() },
         title = "Gomoku",
         scoreOne = scoreOne,
         scoreTwo = scoreTwo,
         turnText = turnText,
+        turnPlayer = if (gameOver) {
+            null
+        } else {
+            if (state.currentPlayer == PlayerId.ONE) PlayerSide.ONE else PlayerSide.TWO
+        },
+        turnPlayerName = if (state.currentPlayer == PlayerId.ONE) {
+            nameOne
+        } else if (effectiveMode == GameMode.BOT) {
+            "Bot"
+        } else {
+            nameTwo
+        },
         mode = effectiveMode,
         onlineConfigured = onlineConfigured,
         isPartnerTurn = effectiveMode == GameMode.ONLINE && onlineConfigured &&
             state.currentPlayer != onlineSlot,
+        playerOneName = nameOne,
+        playerTwoName = nameTwo,
+        onlineError = onlineConnection == OnlineConnectionState.ERROR,
         onPlayLocalInstead = { effectiveMode = GameMode.LOCAL },
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
     ) {
-        val gold = MaterialTheme.colorScheme.secondary
-        val coral = MaterialTheme.colorScheme.tertiary
-        val gridColor = MaterialTheme.colorScheme.outline
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
+        val colors = DuoPlayThemeTokens.colors
+        // Paper board card: P1 stones are filled coral discs, P2
+        // stones are teal rings — shape as well as colour, which
+        // matters on a 15x15 board where the stones are small.
+        PaperBoardCard {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
                 .pointerInput(state, gameOver) {
                     detectTapGestures { offset ->
                         if (gameOver) return@detectTapGestures
@@ -167,7 +259,7 @@ fun GomokuScreen(
                         val mover = state.currentPlayer
                         val next = engine.applyMove(state, move)
                         if (next != state) {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            haptics.place()
                             state = next
                             if (effectiveMode == GameMode.ONLINE) {
                                 viewModel.sendOnlineMove(
@@ -179,36 +271,76 @@ fun GomokuScreen(
                         }
                     }
                 },
-        ) {
-            val step = size.width / 15f
-            for (i in 0 until 15) {
-                val pos = i * step + step / 2
-                drawLine(gridColor, Offset(step / 2, pos), Offset(size.width - step / 2, pos), strokeWidth = 2f)
-                drawLine(gridColor, Offset(pos, step / 2), Offset(pos, size.height - step / 2), strokeWidth = 2f)
-            }
-            state.board.forEachIndexed { row, rowList ->
-                rowList.forEachIndexed { col, player ->
-                    if (player != null) {
-                        drawCircle(
-                            color = if (player == PlayerId.ONE) gold else coral,
-                            radius = step * 0.42f,
-                            center = Offset(col * step + step / 2, row * step + step / 2),
-                        )
+            ) {
+                val step = size.width / 15f
+                for (i in 0 until 15) {
+                    val pos = i * step + step / 2
+                    drawLine(colors.line, Offset(step / 2, pos), Offset(size.width - step / 2, pos), strokeWidth = 2f)
+                    drawLine(colors.line, Offset(pos, step / 2), Offset(pos, size.height - step / 2), strokeWidth = 2f)
+                }
+                state.board.forEachIndexed { row, rowList ->
+                    rowList.forEachIndexed { col, player ->
+                        if (player != null) {
+                            val center = Offset(col * step + step / 2, row * step + step / 2)
+                            fun drawStone() {
+                                if (player == PlayerId.ONE) {
+                                    drawCircle(
+                                        colors.playerOne,
+                                        radius = step * 0.42f,
+                                        center = center,
+                                    )
+                                } else {
+                                    drawCircle(
+                                        colors.playerTwo,
+                                        radius = step * 0.42f,
+                                        center = center,
+                                        style = Stroke(width = step * 0.16f),
+                                    )
+                                }
+                            }
+                            if (lastMove == row to col) {
+                                withTransform({
+                                    scale(popScale.value, popScale.value, center)
+                                }) {
+                                    drawStone()
+                                }
+                            } else {
+                                drawStone()
+                            }
+                        }
                     }
+                }
+                // Winning line struck through the five winning stones.
+                val line = winningLine
+                if (line != null && winner != null) {
+                    val first = line.first()
+                    val last = line.last()
+                    drawLine(
+                        if (winner == PlayerId.ONE) colors.playerOne else colors.playerTwo,
+                        Offset(first.second * step + step / 2, first.first * step + step / 2),
+                        Offset(last.second * step + step / 2, last.first * step + step / 2),
+                        strokeWidth = size.width * 0.0175f,
+                        cap = StrokeCap.Round,
+                        alpha = 0.85f,
+                    )
                 }
             }
         }
         if (gameOver) {
-            EndGameDialog(
-                title = when {
-                    winner == PlayerId.ONE -> "Player One wins"
-                    winner == PlayerId.TWO -> if (effectiveMode == GameMode.BOT) "Bot wins" else "Player Two wins"
-                    else -> "Draw"
-                },
-                subtitle = "Score: Player One $scoreOne - $scoreTwo Player Two.",
-                onRematch = { reset() },
-                onHome = onExit,
-            )
+            // Phase 6: the game ends on the full-screen result, not a
+            // dialog. Fires once per finished game (LaunchedEffect
+            // keyed on Unit inside the game-over branch).
+            LaunchedEffect(Unit) {
+                // A rematch return restores the finished board:
+                // the result is already shown, so do not navigate again.
+                if (rematchRequested) return@LaunchedEffect
+                onGameOver(
+                    winner,
+                    scoreOne,
+                    scoreTwo,
+                    "Score: $nameOne $scoreOne - $scoreTwo $nameTwo.",
+                )
+            }
         }
     }
 }

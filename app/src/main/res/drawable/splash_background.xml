@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DuoPlay Phase 6 splash: plum lid, X/O mark, DuoPlay wordmark. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/duoplay_plum" />
+    <item
+        android:drawable="@drawable/ic_splash"
+        android:gravity="center"
+        android:width="200dp"
+        android:height="240dp" />
+</layer-list>

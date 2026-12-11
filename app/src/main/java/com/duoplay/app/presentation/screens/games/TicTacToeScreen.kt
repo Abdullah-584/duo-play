@@ -1,31 +1,49 @@
 package com.duoplay.app.presentation.screens.games
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.ui.unit.dp
+import com.duoplay.app.core.theme.DuoPlayShapes
+import com.duoplay.app.core.theme.DuoPlaySpacing
+import com.duoplay.app.core.theme.DuoPlayThemeTokens
+import com.duoplay.app.core.util.GameBoardSnapshot
+import com.duoplay.app.core.util.ticTacToeLastMove
+import com.duoplay.app.core.util.ticTacToeWinningLine
 import com.duoplay.app.domain.engine.TicTacToeEngine
 import com.duoplay.app.domain.engine.TicTacToeMove
 import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.PlayerId
+import com.duoplay.app.presentation.components.DuoPlayMotion
+import com.duoplay.app.presentation.components.PlayerSide
+import com.duoplay.app.presentation.components.rememberAnimationsEnabled
+import com.duoplay.app.presentation.components.rememberGatedHaptics
+import androidx.hilt.navigation.compose.hiltViewModel
 import com.duoplay.app.presentation.viewmodel.GameViewModel
+import com.duoplay.app.presentation.viewmodel.OnlineConnectionState
 import kotlinx.coroutines.delay
 import java.util.UUID
 
@@ -34,15 +52,40 @@ fun TicTacToeScreen(
     mode: GameMode,
     onExit: () -> Unit,
     viewModel: GameViewModel = hiltViewModel(),
+    /**
+     * Called once when the game ends, with the winner (null for a
+     * draw), the two scores and the detail line for the full-screen
+     * result (Phase 6: the old EndGameDialog is gone). Defaults to a
+     * no-op so previews and tests can omit it.
+     */
+    onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
     val session = viewModel.session
     val engine = remember { TicTacToeEngine() }
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
+    val recordError by viewModel.recordError.collectAsState()
+    val nameOne by viewModel.playerOneName.collectAsState()
+    val nameTwo by viewModel.playerTwoName.collectAsState()
+    val onlineConnection by viewModel.onlineConnection.collectAsState()
+    // Phase 6: whether the result screen asked for a rematch
+    // (see GameViewModel.rematchRequested). Read at composition
+    // time, so the record effect, the restart effect and the
+    // result navigation below all agree about a rematch return.
+    val rematchRequested by viewModel.rematchRequested.collectAsState()
     var effectiveMode by remember { mutableStateOf(mode) }
-    var state by remember { mutableStateOf(engine.newGame()) }
-    var scoreOne by remember { mutableStateOf(0) }
-    var scoreTwo by remember { mutableStateOf(0) }
-    val haptics = LocalHapticFeedback.current
+    // Board survives rotation and process death (Phase 4 item 9):
+    // the board encodes to one String that rememberSaveable persists.
+    // A corrupt snapshot restarts the game instead of crashing.
+    var state by rememberSaveable(
+        stateSaver = Saver(
+            save = { GameBoardSnapshot.encodeTicTacToe(it.value) },
+            restore = { mutableStateOf(GameBoardSnapshot.decodeTicTacToe(it) ?: engine.newGame()) },
+        ),
+    ) { mutableStateOf(engine.newGame()) }
+    var scoreOne by rememberSaveable { mutableStateOf(0) }
+    var scoreTwo by rememberSaveable { mutableStateOf(0) }
+    // Phase 5: settings-gated haptics — off means no vibration anywhere.
+    val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
 
     // Live online play (Tic Tac Toe is the reference game wired
     // end-to-end; the other games use the same pattern, see README).
@@ -72,14 +115,16 @@ fun TicTacToeScreen(
         }
     }
 
-    // Apply every live move to the board, in sequence order. Moves
-    // already on the board (including this device's own moves, which
-    // were applied on tap) are no-ops in the engine, so folding the
-    // whole list on each change is safe and also handles rejoining a
-    // match the partner already started.
+    // Replay the whole ordered move list from a fresh game on each
+    // change, in sequence order. Re-applying a move onto the current
+    // board is a no-op in this engine (the cell is occupied), so
+    // folding onto the current state happens to work — but replaying
+    // from fresh keeps the fold identical to the other strict games
+    // and immune to any future engine change, and it also handles
+    // rejoining a match the partner already started.
     LaunchedEffect(onlineMoves) {
         if (effectiveMode == GameMode.ONLINE) {
-            var next = state
+            var next = engine.newGame()
             for (move in onlineMoves) {
                 val parsed = engine.moveFromJson(move.moveJson) ?: continue
                 next = engine.applyMove(next, parsed)
@@ -93,7 +138,7 @@ fun TicTacToeScreen(
     val gameOver = winner != null || isDraw
 
     LaunchedEffect(gameOver) {
-        if (gameOver) {
+        if (gameOver && !rematchRequested) {
             if (winner == PlayerId.ONE) scoreOne++ else if (winner == PlayerId.TWO) scoreTwo++
             viewModel.recordMatch(winner, scoreOne, scoreTwo)
         }
@@ -116,102 +161,259 @@ fun TicTacToeScreen(
         }
     }
 
+    // Phase 6: returning from the full-screen result via Rematch
+    // restarts the game (the old EndGameDialog's Rematch did this
+    // inline). This runs before the scaffold content below, so the
+    // finished board is reset before the result navigation could
+    // re-fire on return.
+    LaunchedEffect(rematchRequested) {
+        if (rematchRequested) {
+            viewModel.clearRematchRequest()
+            reset()
+        }
+    }
+
     val turnText = when {
-        gameOver && winner != null -> if (winner == PlayerId.ONE) "Player One wins this round" else "Player Two wins this round"
+        gameOver && winner != null -> if (winner == PlayerId.ONE) "$nameOne wins this round" else "$nameTwo wins this round"
         gameOver -> "Draw"
         effectiveMode == GameMode.ONLINE && onlineConfigured ->
             if (onlineIsMyTurn) "Your move" else "Waiting for your partner"
-        state.currentPlayer == PlayerId.ONE -> "Player One to move (X)"
-        else -> if (effectiveMode == GameMode.BOT) "Bot is thinking (O)" else "Player Two to move (O)"
+        state.currentPlayer == PlayerId.ONE -> "$nameOne to move (X)"
+        else -> if (effectiveMode == GameMode.BOT) "Bot is thinking (O)" else "$nameTwo to move (O)"
+    }
+
+    // Phase 6 board: the last move (for the tint and the placement
+    // pop) is the one cell that filled since the previous board. A
+    // reset or a replay fills none / several at once, so no pop.
+    val animationsEnabled = rememberAnimationsEnabled()
+    var prevBoard by remember { mutableStateOf(state.board) }
+    val lastMove by remember(state.board) {
+        mutableStateOf(ticTacToeLastMove(prevBoard, state.board))
+    }
+    LaunchedEffect(state.board) { prevBoard = state.board }
+    val winningLine by remember(state.board) {
+        mutableStateOf(ticTacToeWinningLine(state.board))
+    }
+    val popScale = remember { Animatable(1f) }
+    LaunchedEffect(lastMove) {
+        if (lastMove == null || !animationsEnabled) {
+            popScale.snapTo(1f)
+            return@LaunchedEffect
+        }
+        popScale.snapTo(DuoPlayMotion.PLACEMENT_POP_PEAK)
+        popScale.animateTo(1f, tween(DuoPlayMotion.PLACEMENT_POP_MS))
     }
 
     GameScreenScaffold(
+        recordError = recordError,
+        onRetryRecord = { viewModel.retryRecordMatch() },
+        onDismissRecordError = { viewModel.clearRecordError() },
         title = "Tic Tac Toe",
         scoreOne = scoreOne,
         scoreTwo = scoreTwo,
         turnText = turnText,
+        turnPlayer = if (gameOver) {
+            null
+        } else {
+            if (state.currentPlayer == PlayerId.ONE) PlayerSide.ONE else PlayerSide.TWO
+        },
+        turnPlayerName = if (state.currentPlayer == PlayerId.ONE) {
+            nameOne
+        } else if (effectiveMode == GameMode.BOT) {
+            "Bot"
+        } else {
+            nameTwo
+        },
         mode = effectiveMode,
         onlineConfigured = onlineConfigured,
         isPartnerTurn = effectiveMode == GameMode.ONLINE && onlineConfigured &&
             state.currentPlayer != onlineSlot,
+        playerOneName = nameOne,
+        playerTwoName = nameTwo,
+        onlineError = onlineConnection == OnlineConnectionState.ERROR,
         onPlayLocalInstead = { effectiveMode = GameMode.LOCAL },
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
     ) {
-        val gold = MaterialTheme.colorScheme.secondary
-        val coral = MaterialTheme.colorScheme.tertiary
-        val line = MaterialTheme.colorScheme.outline
-        Canvas(
+        val colors = DuoPlayThemeTokens.colors
+        // Paper board card (DESIGN_NOTE.md): the board/table everything
+        // is played on. Pieces are shapes, not colour alone — coral X
+        // for player one, teal O for player two.
+        Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(1f)
-                .pointerInput(state, gameOver) {
-                    detectTapGestures { offset ->
-                        if (gameOver) return@detectTapGestures
-                        if (effectiveMode == GameMode.BOT && state.currentPlayer == PlayerId.TWO) return@detectTapGestures
-                        if (effectiveMode == GameMode.ONLINE && onlineConfigured) {
-                            // Two devices: only move on this device's turn,
-                            // and never while a partner move is still missing
-                            // (a gap in the sequence), or the boards diverge.
-                            if (!onlineIsMyTurn) return@detectTapGestures
-                            if (onlineSyncState.bufferedMoves.isNotEmpty()) return@detectTapGestures
-                        }
-                        val cell = (offset.y / (size.height / 3)).toInt() * 3 +
-                            (offset.x / (size.width / 3)).toInt()
-                        if (cell !in 0..8) return@detectTapGestures
-                        val move = TicTacToeMove(cell)
-                        val mover = state.currentPlayer
-                        val next = engine.applyMove(state, move)
-                        if (next != state) {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            state = next
-                            if (effectiveMode == GameMode.ONLINE) {
-                                viewModel.sendOnlineMove(
-                                    engine.moveToJson(move),
-                                    viewModel.nextOnlineSequence(),
-                                    mover,
-                                )
+                .aspectRatio(1f),
+            shape = DuoPlayShapes.sheet,
+            colors = CardDefaults.cardColors(containerColor = colors.paper),
+            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(DuoPlaySpacing.xl)
+                    .aspectRatio(1f)
+                    .pointerInput(state, gameOver) {
+                        detectTapGestures { offset ->
+                            if (gameOver) return@detectTapGestures
+                            if (effectiveMode == GameMode.BOT && state.currentPlayer == PlayerId.TWO) return@detectTapGestures
+                            if (effectiveMode == GameMode.ONLINE && onlineConfigured) {
+                                // Two devices: only move on this device's turn,
+                                // and never while a partner move is still missing
+                                // (a gap in the sequence), or the boards diverge.
+                                if (!onlineIsMyTurn) return@detectTapGestures
+                                if (onlineSyncState.bufferedMoves.isNotEmpty()) return@detectTapGestures
+                            }
+                            val cell = (offset.y / (size.height / 3)).toInt() * 3 +
+                                (offset.x / (size.width / 3)).toInt()
+                            if (cell !in 0..8) return@detectTapGestures
+                            val move = TicTacToeMove(cell)
+                            val mover = state.currentPlayer
+                            val next = engine.applyMove(state, move)
+                            if (next != state) {
+                                haptics.place()
+                                state = next
+                                if (effectiveMode == GameMode.ONLINE) {
+                                    viewModel.sendOnlineMove(
+                                        engine.moveToJson(move),
+                                        viewModel.nextOnlineSequence(),
+                                        mover,
+                                    )
+                                }
                             }
                         }
+                    },
+            ) {
+                val cellW = size.width / 3
+                val cellH = size.height / 3
+                val gridStroke = size.width * 0.015f
+                val pieceStroke = size.width * 0.0325f
+                val grid = colors.ink.copy(alpha = 0.16f)
+                // Hand-drawn grid: plum at low opacity, rounded caps,
+                // lines a touch off-true (as in the preview).
+                drawLine(
+                    grid,
+                    Offset(0.34f * size.width, 0.025f * size.height),
+                    Offset(0.335f * size.width, 0.975f * size.height),
+                    strokeWidth = gridStroke,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+                drawLine(
+                    grid,
+                    Offset(0.665f * size.width, 0.02f * size.height),
+                    Offset(0.67f * size.width, 0.98f * size.height),
+                    strokeWidth = gridStroke,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+                drawLine(
+                    grid,
+                    Offset(0.025f * size.width, 0.34f * size.height),
+                    Offset(0.975f * size.width, 0.335f * size.height),
+                    strokeWidth = gridStroke,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+                drawLine(
+                    grid,
+                    Offset(0.02f * size.width, 0.665f * size.height),
+                    Offset(0.98f * size.width, 0.67f * size.height),
+                    strokeWidth = gridStroke,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+                state.board.forEachIndexed { index, player ->
+                    val row = index / 3
+                    val col = index % 3
+                    val cx = col * cellW + cellW / 2
+                    val cy = row * cellH + cellH / 2
+                    val r = minOf(cellW, cellH) * 0.25f
+                    // Last-move tint: the mover's tint behind the piece.
+                    if (index == lastMove && player != null) {
+                        drawRoundRect(
+                            color = if (player == PlayerId.ONE) colors.coralTint else colors.tealTint,
+                            topLeft = Offset(col * cellW + cellW * 0.04f, row * cellH + cellH * 0.04f),
+                            size = androidx.compose.ui.geometry.Size(cellW * 0.92f, cellH * 0.92f),
+                            cornerRadius = CornerRadius(size.width * 0.045f, size.width * 0.045f),
+                        )
                     }
-                },
-        ) {
-            val cellW = size.width / 3
-            val cellH = size.height / 3
-            for (i in 1..2) {
-                drawLine(line, Offset(i * cellW, 0f), Offset(i * cellW, size.height), strokeWidth = 4f)
-                drawLine(line, Offset(0f, i * cellH), Offset(size.width, i * cellH), strokeWidth = 4f)
-            }
-            state.board.forEachIndexed { index, player ->
-                val row = index / 3
-                val col = index % 3
-                val cx = col * cellW + cellW / 2
-                val cy = row * cellH + cellH / 2
-                val r = minOf(cellW, cellH) * 0.32f
-                when (player) {
-                    PlayerId.ONE -> {
-                        drawLine(gold, Offset(cx - r, cy - r), Offset(cx + r, cy + r), strokeWidth = 10f)
-                        drawLine(gold, Offset(cx + r, cy - r), Offset(cx - r, cy + r), strokeWidth = 10f)
+                    fun drawPiece() {
+                        when (player) {
+                            PlayerId.ONE -> {
+                                drawLine(
+                                    colors.playerOne,
+                                    Offset(cx - r, cy - r),
+                                    Offset(cx + r, cy + r),
+                                    strokeWidth = pieceStroke,
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                )
+                                drawLine(
+                                    colors.playerOne,
+                                    Offset(cx + r, cy - r),
+                                    Offset(cx - r, cy + r),
+                                    strokeWidth = pieceStroke,
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                )
+                            }
+                            PlayerId.TWO -> {
+                                drawCircle(
+                                    colors.playerTwo,
+                                    radius = r,
+                                    center = Offset(cx, cy),
+                                    style = Stroke(width = pieceStroke),
+                                )
+                            }
+                            null -> Unit
+                        }
                     }
-                    PlayerId.TWO -> {
-                        drawCircle(coral, radius = r, center = Offset(cx, cy), style = Stroke(width = 10f))
+                    if (index == lastMove) {
+                        // Quick scale pop (~120 ms) on the placed piece,
+                        // gated on the system animation setting.
+                        withTransform({
+                            scale(popScale.value, popScale.value, Offset(cx, cy))
+                        }) {
+                            drawPiece()
+                        }
+                    } else {
+                        drawPiece()
                     }
-                    null -> Unit
+                }
+                // Winning line struck through the three winning cells.
+                val line = winningLine
+                if (line != null && winner != null) {
+                    val first = line.first()
+                    val last = line.last()
+                    val start = Offset(
+                        (first % 3) * cellW + cellW / 2,
+                        (first / 3) * cellH + cellH / 2,
+                    )
+                    val end = Offset(
+                        (last % 3) * cellW + cellW / 2,
+                        (last / 3) * cellH + cellH / 2,
+                    )
+                    drawLine(
+                        if (winner == PlayerId.ONE) colors.playerOne else colors.playerTwo,
+                        start,
+                        end,
+                        strokeWidth = size.width * 0.0175f,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                        alpha = 0.85f,
+                    )
                 }
             }
         }
         if (gameOver) {
-            EndGameDialog(
-                title = when {
-                    winner == PlayerId.ONE -> "Player One wins"
-                    winner == PlayerId.TWO -> if (effectiveMode == GameMode.BOT) "Bot wins" else "Player Two wins"
-                    else -> "Draw"
-                },
-                subtitle = "Score: Player One $scoreOne - $scoreTwo Player Two. Best of ${session.bestOf}.",
-                onRematch = { reset() },
-                onHome = onExit,
-            )
+            // Phase 6: the game ends on the full-screen result, not a
+            // dialog. Fires once per finished game (LaunchedEffect
+            // keyed on Unit inside the game-over branch).
+            LaunchedEffect(Unit) {
+                // A rematch return restores the finished board:
+                // the result is already shown, so do not navigate again.
+                if (rematchRequested) return@LaunchedEffect
+                onGameOver(
+                    winner,
+                    scoreOne,
+                    scoreTwo,
+                    "Score: $nameOne $scoreOne - $scoreTwo $nameTwo. Best of ${session.bestOf}.",
+                )
+            }
         }
     }
 }

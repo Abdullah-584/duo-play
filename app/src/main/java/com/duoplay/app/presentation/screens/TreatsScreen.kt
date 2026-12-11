@@ -1,6 +1,8 @@
 package com.duoplay.app.presentation.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,11 +35,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.duoplay.app.domain.engine.DareEngine
 import com.duoplay.app.domain.engine.TreatCatalog
 import com.duoplay.app.domain.engine.TreatFlow
@@ -62,18 +67,24 @@ fun TreatsScreen(
     onBack: () -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
-    var customName by remember { mutableStateOf("") }
-    var customCostText by remember { mutableStateOf("") }
+    var customName by rememberSaveable { mutableStateOf("") }
+    var customCostText by rememberSaveable { mutableStateOf("") }
     val customCost = customCostText.toIntOrNull() ?: 0
     val customValid = TreatCatalog.validateCustom(customName.trim(), customCost)
+
+    // Refresh on return (Phase 4 item 10): a treat answered or a dare
+    // completed on the partner's phone changes balances and statuses.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refresh()
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Treats and Dares") },
+                title = { Text(stringResource(R.string.treats_treats_and_dares)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
             )
@@ -94,7 +105,7 @@ fun TreatsScreen(
                     ) {
                         Icon(
                             Icons.Filled.Favorite,
-                            contentDescription = "Hearts",
+                            contentDescription = stringResource(R.string.cd_hearts),
                             tint = MaterialTheme.colorScheme.tertiary,
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -119,7 +130,7 @@ fun TreatsScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             TextButton(onClick = { viewModel.clearMessage() }) {
-                                Text("Dismiss")
+                                Text(stringResource(R.string.chat_dismiss))
                             }
                         }
                     }
@@ -127,7 +138,7 @@ fun TreatsScreen(
             }
 
             item {
-                Text(text = "Send a treat", style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.treats_send_a_treat), style = MaterialTheme.typography.titleLarge)
             }
             items(TreatCatalog.TREATS) { treat ->
                 val canAfford = state.balance >= treat.cost
@@ -162,26 +173,25 @@ fun TreatsScreen(
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text(text = "Custom treat", style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.treats_custom_treat), style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
                             value = customName,
                             onValueChange = { customName = it },
-                            label = { Text("Treat name") },
+                            label = { Text(stringResource(R.string.treats_treat_name)) },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
                             value = customCostText,
                             onValueChange = { customCostText = it.filter { char -> char.isDigit() } },
-                            label = { Text("Cost in hearts") },
+                            label = { Text(stringResource(R.string.treats_cost_in_hearts)) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (!customValid) {
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Custom treats cost 30 to 300 hearts.",
+                            Text(stringResource(R.string.treats_custom_treats_cost_30_to_300_hearts),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -196,19 +206,18 @@ fun TreatsScreen(
                             enabled = customValid,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Request custom treat")
+                            Text(stringResource(R.string.treats_request_custom_treat))
                         }
                     }
                 }
             }
 
             item {
-                Text(text = "Treats", style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.treats_treats), style = MaterialTheme.typography.titleLarge)
             }
             if (state.treats.isEmpty()) {
                 item {
-                    Text(
-                        text = "No treats yet.",
+                    Text(stringResource(R.string.treats_no_treats_yet),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -225,7 +234,7 @@ fun TreatsScreen(
             }
 
             item {
-                Text(text = "Dares", style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.treats_dares), style = MaterialTheme.typography.titleLarge)
             }
             item {
                 Text(
@@ -236,8 +245,7 @@ fun TreatsScreen(
             }
             if (state.dares.isEmpty()) {
                 item {
-                    Text(
-                        text = "No dares yet.",
+                    Text(stringResource(R.string.treats_no_dares_yet),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -292,14 +300,14 @@ private fun TreatCard(
                         enabled = TreatFlow.canTransition(treat.status, TreatStatus.ACCEPTED),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Accept")
+                        Text(stringResource(R.string.treats_accept))
                     }
                     OutlinedButton(
                         onClick = { onUpdate(TreatStatus.DECLINED) },
                         enabled = TreatFlow.canTransition(treat.status, TreatStatus.DECLINED),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Decline")
+                        Text(stringResource(R.string.treats_decline))
                     }
                 }
             }
@@ -311,14 +319,14 @@ private fun TreatCard(
                         enabled = TreatFlow.canTransition(treat.status, TreatStatus.DONE),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Mark Done")
+                        Text(stringResource(R.string.treats_mark_done))
                     }
                     OutlinedButton(
                         onClick = { onUpdate(TreatStatus.DECLINED) },
                         enabled = TreatFlow.canTransition(treat.status, TreatStatus.DECLINED),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Decline")
+                        Text(stringResource(R.string.treats_decline))
                     }
                 }
             }
@@ -357,14 +365,14 @@ private fun DareCard(
                         enabled = DareEngine.canTransition(dare.status, DareStatus.ACCEPTED),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Accept")
+                        Text(stringResource(R.string.treats_accept))
                     }
                     OutlinedButton(
                         onClick = { onUpdate(DareStatus.DECLINED) },
                         enabled = DareEngine.canTransition(dare.status, DareStatus.DECLINED),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Decline")
+                        Text(stringResource(R.string.treats_decline))
                     }
                 }
             }
@@ -376,14 +384,14 @@ private fun DareCard(
                         enabled = DareEngine.canTransition(dare.status, DareStatus.COMPLETED),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Mark Complete")
+                        Text(stringResource(R.string.treats_mark_complete))
                     }
                     OutlinedButton(
                         onClick = { onUpdate(DareStatus.DECLINED) },
                         enabled = DareEngine.canTransition(dare.status, DareStatus.DECLINED),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Decline")
+                        Text(stringResource(R.string.treats_decline))
                     }
                 }
             }

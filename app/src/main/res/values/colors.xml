@@ -11,4 +11,17 @@
     <color name="coral_dark">#C85A3E</color>
     <color name="teal">#2A9D8F</color>
     <color name="ink">#1C1B1A</color>
+
+    <!-- DuoPlay Phase 6 palette (DESIGN_NOTE.md). Vectors and the splash
+         theme reference these; a future values-night file can re-tint them
+         for dark mode. -->
+    <color name="duoplay_plum">#241B3A</color>
+    <color name="duoplay_coral">#F0533F</color>
+    <color name="duoplay_teal">#12A594</color>
+    <color name="duoplay_marigold">#FFC23D</color>
+    <color name="duoplay_coral_tint">#FDE9E5</color>
+    <color name="duoplay_teal_tint">#E2F4F1</color>
+    <color name="duoplay_gold_tint">#FDF3D7</color>
+    <color name="duoplay_paper">#FFFDF8</color>
+    <color name="duoplay_background">#F6F4FB</color>
 </resources>

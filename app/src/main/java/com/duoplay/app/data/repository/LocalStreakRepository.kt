@@ -14,6 +14,14 @@ import javax.inject.Singleton
  * survives app restarts with no Supabase keys. Streak math lives in
  * [StreakCalculator]. The first freeze is earned at a 7 day streak;
  * [StreakInfo.freezesLeft] stays 0 until freeze earning is implemented.
+ *
+ * Dates follow the Phase 4 rule: a streak day is a UTC calendar date
+ * ([DateUtils.todayString]), never the device-local date.
+ *
+ * [StreakInfo.lastStreakDays] is the streak length as of the last
+ * played date: it follows the live streak while it is alive, and it
+ * keeps the old length after the streak breaks, so a paid restore
+ * brings the previous length back instead of restarting at 1.
  */
 @Singleton
 class LocalStreakRepository @Inject constructor(
@@ -28,6 +36,7 @@ class LocalStreakRepository @Inject constructor(
             currentDays = if (alive) prefs.getStreakCurrentDays() else 0,
             longestDays = prefs.getStreakLongestDays(),
             lastPlayedDate = lastPlayedDate,
+            lastStreakDays = prefs.getLastStreakDays(),
             freezesLeft = 0,
             nextFreezeEarnsAt = 7,
         )
@@ -36,14 +45,16 @@ class LocalStreakRepository @Inject constructor(
     override suspend fun recordPlayedToday(pairId: String, today: String): StreakInfo {
         val lastPlayedDate = prefs.getLastPlayedDate()
         val currentDays = prefs.getStreakCurrentDays()
-        val (newDays, _) = StreakCalculator.updateStreak(lastPlayedDate, today, currentDays)
-        val longestDays = maxOf(prefs.getStreakLongestDays(), newDays)
-        prefs.setLastPlayedDate(today)
-        prefs.setStreak(newDays, longestDays)
+        val recorded = StreakCalculator.recordDay(lastPlayedDate, today, currentDays)
+        val longestDays = maxOf(prefs.getStreakLongestDays(), recorded.currentDays)
+        prefs.setLastPlayedDate(recorded.lastPlayedDate)
+        prefs.setStreak(recorded.currentDays, longestDays)
+        prefs.setLastStreakDays(recorded.lastStreakDays)
         return StreakInfo(
-            currentDays = newDays,
+            currentDays = recorded.currentDays,
             longestDays = longestDays,
-            lastPlayedDate = today,
+            lastPlayedDate = recorded.lastPlayedDate,
+            lastStreakDays = recorded.lastStreakDays,
             freezesLeft = 0,
             nextFreezeEarnsAt = 7,
         )
@@ -53,10 +64,12 @@ class LocalStreakRepository @Inject constructor(
         val longestDays = maxOf(prefs.getStreakLongestDays(), previousDays)
         prefs.setLastPlayedDate(missedDate)
         prefs.setStreak(previousDays, longestDays)
+        prefs.setLastStreakDays(previousDays)
         return StreakInfo(
             currentDays = previousDays,
             longestDays = longestDays,
             lastPlayedDate = missedDate,
+            lastStreakDays = previousDays,
             freezesLeft = 0,
             nextFreezeEarnsAt = 7,
         )

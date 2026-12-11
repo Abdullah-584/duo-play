@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -15,9 +14,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.duoplay.app.core.theme.DuoPlayThemeTokens
+import com.duoplay.app.core.util.GameBoardSnapshot
 import com.duoplay.app.domain.engine.RockPaperScissorsEngine
 import com.duoplay.app.domain.engine.RpsChoice
 import com.duoplay.app.domain.engine.RpsThrow
@@ -26,6 +29,11 @@ import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.PlayerId
 import com.duoplay.app.presentation.viewmodel.GameViewModel
+import com.duoplay.app.presentation.components.DuoButton
+import com.duoplay.app.presentation.components.PaperBoardCard
+import com.duoplay.app.presentation.components.PlayerSide
+import com.duoplay.app.presentation.components.rememberGatedHaptics
+import com.duoplay.app.presentation.viewmodel.OnlineConnectionState
 import kotlinx.coroutines.delay
 import java.util.UUID
 
@@ -40,14 +48,40 @@ fun RockPaperScissorsScreen(
     mode: GameMode,
     onExit: () -> Unit,
     viewModel: GameViewModel = hiltViewModel(),
+    /**
+     * Called once when the game ends, with the winner (null for a
+     * draw), the two scores and the detail line for the full-screen
+     * result (Phase 6: the old EndGameDialog is gone). Defaults to a
+     * no-op so previews and tests can omit it.
+     */
+    onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    // Phase 5: settings-gated haptics — off means no vibration anywhere.
+    val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val session = viewModel.session
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
+    val recordError by viewModel.recordError.collectAsState()
+    val nameOne by viewModel.playerOneName.collectAsState()
+    val nameTwo by viewModel.playerTwoName.collectAsState()
+    val onlineConnection by viewModel.onlineConnection.collectAsState()
+    // Phase 6: whether the result screen asked for a rematch
+    // (see GameViewModel.rematchRequested). Read at composition
+    // time, so the record effect, the restart effect and the
+    // result navigation below all agree about a rematch return.
+    val rematchRequested by viewModel.rematchRequested.collectAsState()
     var effectiveMode by remember { mutableStateOf(mode) }
     val engine = remember { RockPaperScissorsEngine() }
-    var state by remember { mutableStateOf(engine.newGame(bestOf = session.bestOf)) }
+    // Board survives rotation and process death (Phase 4 item 9):
+    // the board encodes to one String that rememberSaveable persists.
+    // A corrupt snapshot restarts the game instead of crashing.
+    var state by rememberSaveable(
+        stateSaver = Saver(
+            save = { GameBoardSnapshot.encodeRockPaperScissors(it.value) },
+            restore = { mutableStateOf(GameBoardSnapshot.decodeRockPaperScissors(it) ?: engine.newGame(bestOf = session.bestOf)) },
+        ),
+    ) { mutableStateOf(engine.newGame(bestOf = session.bestOf)) }
     var pendingOne by remember { mutableStateOf<RpsChoice?>(null) }
-    var botThinking by remember { mutableStateOf(false) }
+    var botThinking by rememberSaveable { mutableStateOf(false) }
 
     val seriesWinner = engine.winner(state)
     val seriesOver = seriesWinner != null || state.rounds.size >= session.bestOf
@@ -150,6 +184,7 @@ fun RockPaperScissorsScreen(
     }
 
     fun onPick(choice: RpsChoice) {
+        haptics.tap()
         if (effectiveMode == GameMode.ONLINE) {
             if (onlineSeriesOver || onlineIHaveThrown) return
             viewModel.sendOnlineMove(
@@ -188,65 +223,118 @@ fun RockPaperScissorsScreen(
     val displayWinner = if (effectiveMode == GameMode.ONLINE) onlineWinner else seriesWinner
     val displaySeriesOver = if (effectiveMode == GameMode.ONLINE) onlineSeriesOver else seriesOver
 
+    // Phase 6: returning from the full-screen result via Rematch
+    // restarts the game (the old EndGameDialog's Rematch did this
+    // inline). This runs before the scaffold content below, so the
+    // finished board is reset before the result navigation could
+    // re-fire on return.
+    LaunchedEffect(rematchRequested) {
+        if (rematchRequested) {
+            viewModel.clearRematchRequest()
+            reset()
+        }
+    }
+
     val turnText = when {
-        effectiveMode == GameMode.ONLINE && displaySeriesOver && displayWinner == PlayerId.ONE -> "Player One wins the series"
-        effectiveMode == GameMode.ONLINE && displaySeriesOver && displayWinner == PlayerId.TWO -> "Player Two wins the series"
+        effectiveMode == GameMode.ONLINE && displaySeriesOver && displayWinner == PlayerId.ONE -> "$nameOne wins the series"
+        effectiveMode == GameMode.ONLINE && displaySeriesOver && displayWinner == PlayerId.TWO -> "$nameTwo wins the series"
         effectiveMode == GameMode.ONLINE && displaySeriesOver -> "Series drawn"
         effectiveMode == GameMode.ONLINE && onlineIHaveThrown -> "Waiting for your partner's throw"
         effectiveMode == GameMode.ONLINE -> "Round ${onlineCurrentRound + 1} of ${session.bestOf}: pick rock, paper or scissors"
-        seriesOver && seriesWinner == PlayerId.ONE -> "Player One wins the series"
-        seriesOver && seriesWinner == PlayerId.TWO -> if (effectiveMode == GameMode.BOT) "Bot wins the series" else "Player Two wins the series"
+        seriesOver && seriesWinner == PlayerId.ONE -> "$nameOne wins the series"
+        seriesOver && seriesWinner == PlayerId.TWO -> if (effectiveMode == GameMode.BOT) "Bot wins the series" else "$nameTwo wins the series"
         seriesOver -> "Series drawn"
         botThinking -> "Bot is choosing"
-        pendingOne != null -> "Player Two: pick now (Player One has picked)"
-        else -> "Player One: pick rock, paper or scissors"
+        pendingOne != null -> "$nameTwo: pick now ($nameOne has picked)"
+        else -> "$nameOne: pick rock, paper or scissors"
     }
 
     GameScreenScaffold(
+        recordError = recordError,
+        onRetryRecord = { viewModel.retryRecordMatch() },
+        onDismissRecordError = { viewModel.clearRecordError() },
         title = "Rock Paper Scissors",
         scoreOne = displayScoreOne,
         scoreTwo = displayScoreTwo,
         turnText = turnText,
+        // Local play is a pass-and-play pick: the TurnPill names the
+        // player whose pick is awaited (in words, never colour alone).
+        // Online throws are simultaneous, so there is no current player.
+        turnPlayer = if (effectiveMode == GameMode.ONLINE || displaySeriesOver) {
+            null
+        } else if (pendingOne == null) {
+            PlayerSide.ONE
+        } else {
+            PlayerSide.TWO
+        },
+        turnPlayerName = if (pendingOne == null) {
+            nameOne
+        } else if (effectiveMode == GameMode.BOT) {
+            "Bot"
+        } else {
+            nameTwo
+        },
         mode = effectiveMode,
         onlineConfigured = onlineConfigured,
         isPartnerTurn = effectiveMode == GameMode.ONLINE && onlineIHaveThrown && !onlineSeriesOver,
+        playerOneName = nameOne,
+        playerTwoName = nameTwo,
+        onlineError = onlineConnection == OnlineConnectionState.ERROR,
         onPlayLocalInstead = { effectiveMode = GameMode.LOCAL },
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
     ) {
+        val colors = DuoPlayThemeTokens.colors
         if (effectiveMode == GameMode.ONLINE) {
-            for (round in 0 until onlineState.rounds.size) {
-                val pair = onlinePairs[round] ?: continue
-                val roundWinner = engine.roundWinner(pair.first, pair.second)
-                Text(
-                    text = "Round ${round + 1}: Player One ${pair.first.name.lowercase()} vs " +
-                        "Player Two ${pair.second.name.lowercase()} - " +
-                        when (roundWinner) {
-                            PlayerId.ONE -> "Player One wins the round"
-                            PlayerId.TWO -> "Player Two wins the round"
-                            null -> "Tie"
-                        },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
+            if (onlineState.rounds.isNotEmpty()) {
+                // Round history on a paper card: each round names the
+                // winner in words, with the winner's player colour.
+                PaperBoardCard {
+                    for (round in 0 until onlineState.rounds.size) {
+                        val pair = onlinePairs[round] ?: continue
+                        val roundWinner = engine.roundWinner(pair.first, pair.second)
+                        Text(
+                            text = "Round ${round + 1}: $nameOne ${pair.first.name.lowercase()} vs " +
+                                "$nameTwo ${pair.second.name.lowercase()} - " +
+                                when (roundWinner) {
+                                    PlayerId.ONE -> "$nameOne wins the round"
+                                    PlayerId.TWO -> "$nameTwo wins the round"
+                                    null -> "Tie"
+                                },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = when (roundWinner) {
+                                PlayerId.ONE -> colors.playerOneText
+                                PlayerId.TWO -> colors.playerTwoText
+                                null -> colors.bodyText
+                            },
+                        )
+                        if (round < onlineState.rounds.size - 1) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
             }
             if (!onlineSeriesOver) {
                 Text(
                     text = "Round ${onlineCurrentRound + 1} of ${session.bestOf}",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = colors.bodyText,
                 )
                 Spacer(modifier = Modifier.height(16.dp))
             }
         } else if (state.lastChoiceOne != null) {
             Text(
-                text = "Player One last picked: ${state.lastChoiceOne!!.name.lowercase()}",
+                text = "$nameOne last picked: ${state.lastChoiceOne!!.name.lowercase()}",
                 style = MaterialTheme.typography.titleMedium,
+                color = colors.playerOneText,
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = "Round ${state.rounds.size} of ${session.bestOf}",
                 style = MaterialTheme.typography.bodyMedium,
+                color = colors.bodyText,
             )
             Spacer(modifier = Modifier.height(16.dp))
         }
@@ -255,30 +343,34 @@ fun RockPaperScissorsScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             RpsChoice.entries.forEach { choice ->
-                Button(
+                DuoButton(
+                    text = choice.name.lowercase().replaceFirstChar { it.uppercase() },
                     onClick = { onPick(choice) },
+                    primary = false,
                     enabled = if (effectiveMode == GameMode.ONLINE) {
                         !onlineSeriesOver && !onlineIHaveThrown
                     } else {
                         !seriesOver && !botThinking
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(choice.name.lowercase().replaceFirstChar { it.uppercase() })
-                }
+                )
             }
         }
         if (displaySeriesOver) {
-            EndGameDialog(
-                title = when (displayWinner) {
-                    PlayerId.ONE -> "Player One wins"
-                    PlayerId.TWO -> if (effectiveMode == GameMode.BOT) "Bot wins" else "Player Two wins"
-                    null -> "Draw"
-                },
-                subtitle = "Rounds won: Player One $displayScoreOne - $displayScoreTwo Player Two. Best of ${session.bestOf}.",
-                onRematch = { reset() },
-                onHome = onExit,
-            )
+            // Phase 6: the game ends on the full-screen result, not a
+            // dialog. Fires once per finished game (LaunchedEffect
+            // keyed on Unit inside the game-over branch).
+            LaunchedEffect(Unit) {
+                // A rematch return restores the finished board:
+                // the result is already shown, so do not navigate again.
+                if (rematchRequested) return@LaunchedEffect
+                onGameOver(
+                    displayWinner,
+                    displayScoreOne,
+                    displayScoreTwo,
+                    "Rounds won: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo. Best of ${session.bestOf}.",
+                )
+            }
         }
     }
 }

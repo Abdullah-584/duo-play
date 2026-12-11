@@ -1,6 +1,8 @@
 package com.duoplay.app.presentation.screens
 
 import android.content.Intent
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -22,12 +25,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -35,6 +41,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.duoplay.app.presentation.viewmodel.PairingViewModel
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -44,13 +52,78 @@ fun PairingScreen(
     viewModel: PairingViewModel,
     onPaired: () -> Unit,
     onSkip: () -> Unit,
+    /**
+     * Invite code from a `duoplay://join/CODE` deep link (Phase 5).
+     * Blank for a normal visit. When non-blank the code is prefilled
+     * and the join runs once automatically.
+     */
+    initialCode: String = "",
 ) {
     val state by viewModel.state.collectAsState()
-    var joinCode by remember { mutableStateOf("") }
+    var joinCode by rememberSaveable { mutableStateOf(initialCode) }
+    var partnerName by rememberSaveable { mutableStateOf("") }
+    var confirmUnpair by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+    // Phase 5: a duoplay://join/CODE link lands here with the code.
+    // Join once (LaunchedEffect keyed on the code, so rotation and
+    // recomposition cannot double-join). An invalid, expired or used
+    // code is a real error from the view model, shown on this screen
+    // — never silently dropped.
+    LaunchedEffect(initialCode) {
+        if (initialCode.isNotBlank()) {
+            joinCode = initialCode
+            viewModel.joinWithCode(initialCode)
+        }
+    }
+    // An archived pair is NOT a live pairing: it only means the user
+    // unpaired and the history is kept. Only a live pair navigates on
+    // and shows the Unpair button.
+    val isPaired = state.pair?.archivedAtEpochMs == null
+
+    // Fallback to the live Realtime subscription in the ViewModel: if
+    // the app was backgrounded when the partner joined (or the
+    // subscription dropped), coming back to this screen re-reads the
+    // pair. The refresh is invisible — the screen shows no spinner
+    // for it — and a no-op when nothing changed.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refresh()
+    }
 
     androidx.compose.runtime.LaunchedEffect(state.pair) {
-        if (state.pair != null) onPaired()
+        if (isPaired) onPaired()
+    }
+
+    // Unpair confirmation (Phase 4 item 8): unpairing used to run on
+    // one tap and delete the pair row — and with it every shared match,
+    // message and note. It now archives instead, but the tap still asks
+    // first, and the dialog says what is kept.
+    if (confirmUnpair) {
+        AlertDialog(
+            onDismissRequest = { confirmUnpair = false },
+            title = { Text(stringResource(R.string.pairing_unpair_from_your_partner)) },
+            text = {
+                Text(
+                    "You will stop playing new games together. Your shared " +
+                        "matches, notes and chat stay saved and you can both " +
+                        "still read them.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmUnpair = false
+                        viewModel.unpair()
+                    },
+                ) {
+                    Text(stringResource(R.string.unpair))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUnpair = false }) {
+                    Text(stringResource(R.string.pairing_keep_pairing))
+                }
+            },
+        )
     }
 
     Column(
@@ -61,20 +134,51 @@ fun PairingScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = "Pair with your partner",
+            text = if (state.onlineConfigured) "Pair with your partner" else "Add your partner",
             style = MaterialTheme.typography.headlineMedium,
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "One of you creates an invite code. The other enters it or scans the QR code. That is the whole setup.",
+            text = if (state.onlineConfigured) {
+                "One of you creates an invite code. The other enters it or scans the QR code. That is the whole setup."
+            } else {
+                "You share one phone, so no invite code is needed. Add your partner by name and you are paired."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(modifier = Modifier.height(24.dp))
 
+        if (!state.onlineConfigured) {
+            // Offline flow: the partner is added by name on this phone.
+            // The invite-code cards below are online-only.
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Text(stringResource(R.string.pairing_add_your_partner_by_name), style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = partnerName,
+                        onValueChange = { partnerName = it },
+                        label = { Text(stringResource(R.string.pairing_partner_s_name)) },
+                        placeholder = { Text("Alex") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = { viewModel.addLocalPartner(partnerName) },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !state.addingPartner && partnerName.isNotBlank(),
+                    ) {
+                        if (state.addingPartner) CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                        else Text(stringResource(R.string.pairing_add_partner))
+                    }
+                }
+            }
+        } else {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(20.dp)) {
-                Text(text = "Create an invite code", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.pairing_create_an_invite_code), style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(12.dp))
                 val code = state.inviteCode
                 if (code != null) {
@@ -96,7 +200,7 @@ fun PairingScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Share invite link")
+                        Text(stringResource(R.string.share_invite_link))
                     }
                 } else {
                     Button(
@@ -105,7 +209,7 @@ fun PairingScreen(
                         enabled = !state.creating,
                     ) {
                         if (state.creating) CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                        else Text("Create invite code")
+                        else Text(stringResource(R.string.create_invite_code))
                     }
                 }
             }
@@ -115,13 +219,13 @@ fun PairingScreen(
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(20.dp)) {
-                Text(text = "Join with a code", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.join_with_code), style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedTextField(
                     value = joinCode,
                     onValueChange = { joinCode = it.uppercase().filter { ch -> ch.isLetterOrDigit() }.take(6) },
-                    label = { Text("Invite code") },
-                    placeholder = { Text("ABC123") },
+                    label = { Text(stringResource(R.string.invite_code_label)) },
+                    placeholder = { Text(stringResource(R.string.invite_code_hint)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -132,9 +236,10 @@ fun PairingScreen(
                     enabled = !state.joining && joinCode.length == 6,
                 ) {
                     if (state.joining) CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                    else Text("Join")
+                    else Text(stringResource(R.string.join))
                 }
             }
+        }
         }
 
         state.error?.let { error ->
@@ -148,18 +253,23 @@ fun PairingScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             OutlinedButton(onClick = onSkip, modifier = Modifier.weight(1f)) {
-                Text("Skip for now")
+                Text(stringResource(R.string.skip_for_now))
             }
-            if (state.pair != null) {
-                OutlinedButton(onClick = { viewModel.unpair() }, modifier = Modifier.weight(1f)) {
-                    Text("Unpair")
+            if (isPaired) {
+                OutlinedButton(onClick = { confirmUnpair = true }, modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.unpair))
                 }
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = if (state.pair != null) "Paired. Streak: ${state.pair!!.streakDays} days."
-                else "Not paired yet. You can still play local games on this phone.",
+            text = if (isPaired) {
+                val partner = state.pair!!.playerTwoDisplayName?.takeIf { it.isNotBlank() }
+                if (partner != null) "Paired with $partner. Streak: ${state.pair!!.streakDays} days."
+                else "Paired. Streak: ${state.pair!!.streakDays} days."
+            } else if (state.pair != null) {
+                "You unpaired. Your shared matches, notes and chat are still saved."
+            } else "Not paired yet. You can still play local games on this phone.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

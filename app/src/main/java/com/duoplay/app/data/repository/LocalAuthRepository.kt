@@ -1,9 +1,17 @@
 package com.duoplay.app.data.repository
 
+import com.duoplay.app.core.util.AuthValidation
+import com.duoplay.app.data.local.AppDatabase
 import com.duoplay.app.data.local.PreferencesStore
 import com.duoplay.app.data.remote.SupabaseConfig
+import com.duoplay.app.domain.model.AuthSessionState
 import com.duoplay.app.domain.model.Profile
 import com.duoplay.app.domain.repository.AuthRepository
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flow
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -12,15 +20,42 @@ import javax.inject.Singleton
  * Offline-first auth. Works with no Supabase keys: profiles are created
  * locally and persisted in [PreferencesStore] (id + display name + xp/coins).
  * Email sign-in never contacts a server here; it only validates the shape
- * of the input and returns a stable local profile. Google sign-in accepts
- * any non-blank token and creates the same kind of local profile.
+ * of the input and returns a stable local profile.
+ *
+ * Password reset and confirmation resend are no-ops here on purpose:
+ * there is no server in offline mode, so there is no email to send.
+ * They still validate the email shape and report success, so the UI
+ * flow is identical in both modes and no error is shown for something
+ * that is not a failure. Sign-up never needs confirmation offline, so
+ * it always returns a profile directly.
  */
 @Singleton
 class LocalAuthRepository @Inject constructor(
     private val prefs: PreferencesStore,
+    private val db: AppDatabase,
 ) : AuthRepository {
 
     private var cachedProfile: Profile? = null
+
+    /**
+     * Later session changes (sign-in, sign-up, sign-out) are published
+     * here. The flow below loads the stored profile once per collector
+     * and then replays this value, so a collector that subscribes after
+     * a sign-in still sees the current session.
+     */
+    private val sessionUpdates = MutableStateFlow<AuthSessionState?>(null)
+
+    override val sessionState: Flow<AuthSessionState> = flow {
+        emit(AuthSessionState.Loading)
+        val loaded = loadSessionState()
+        sessionUpdates.value = loaded
+        emitAll(sessionUpdates.filterNotNull())
+    }
+
+    private suspend fun loadSessionState(): AuthSessionState {
+        val profile = currentProfile()
+        return if (profile != null) AuthSessionState.SignedIn(profile) else AuthSessionState.SignedOut
+    }
 
     override suspend fun currentProfile(): Profile? {
         cachedProfile?.let { return it }
@@ -40,12 +75,8 @@ class LocalAuthRepository @Inject constructor(
     }
 
     override suspend fun signInWithEmail(email: String, password: String): Result<Profile> {
-        if (!isValidEmail(email)) {
-            return Result.failure(IllegalArgumentException("Enter a valid email address."))
-        }
-        if (password.length < 6) {
-            return Result.failure(IllegalArgumentException("Password must be at least 6 characters."))
-        }
+        AuthValidation.emailError(email)?.let { return Result.failure(IllegalArgumentException(it)) }
+        AuthValidation.passwordError(password)?.let { return Result.failure(IllegalArgumentException(it)) }
         val existingId = prefs.getProfileId()
         val displayName = prefs.getProfileName()
             ?: email.substringBefore("@").replaceFirstChar { it.uppercaseChar() }
@@ -60,19 +91,14 @@ class LocalAuthRepository @Inject constructor(
         )
         prefs.setProfile(profile.id, profile.displayName)
         cachedProfile = profile
+        sessionUpdates.value = AuthSessionState.SignedIn(profile)
         return Result.success(profile)
     }
 
     override suspend fun signUpWithEmail(email: String, password: String, displayName: String): Result<Profile> {
-        if (!isValidEmail(email)) {
-            return Result.failure(IllegalArgumentException("Enter a valid email address."))
-        }
-        if (password.length < 6) {
-            return Result.failure(IllegalArgumentException("Password must be at least 6 characters."))
-        }
-        if (displayName.isBlank()) {
-            return Result.failure(IllegalArgumentException("Enter a display name."))
-        }
+        AuthValidation.emailError(email)?.let { return Result.failure(IllegalArgumentException(it)) }
+        AuthValidation.passwordError(password)?.let { return Result.failure(IllegalArgumentException(it)) }
+        AuthValidation.displayNameError(displayName)?.let { return Result.failure(IllegalArgumentException(it)) }
         val profile = Profile(
             id = prefs.getProfileId() ?: UUID.randomUUID().toString(),
             displayName = displayName.trim(),
@@ -84,38 +110,78 @@ class LocalAuthRepository @Inject constructor(
         )
         prefs.setProfile(profile.id, profile.displayName)
         cachedProfile = profile
+        sessionUpdates.value = AuthSessionState.SignedIn(profile)
         return Result.success(profile)
     }
 
-    override suspend fun signInWithGoogle(idToken: String): Result<Profile> {
-        if (idToken.isBlank()) {
-            return Result.failure(IllegalArgumentException("Google sign-in did not return a token."))
+    /**
+     * Onboarding profile step (offline): creates the local profile
+     * when none exists yet, or renames the stored one. The id is
+     * never changed — renaming keeps the same profile id, so hearts,
+     * matches and streaks stay attached to the same player.
+     */
+    override suspend fun ensureProfile(displayName: String): Result<Profile> {
+        AuthValidation.displayNameError(displayName)?.let { return Result.failure(IllegalArgumentException(it)) }
+        val name = displayName.trim()
+        val existing = currentProfile()
+        val profile = if (existing != null) {
+            existing.copy(
+                displayName = name,
+                avatarInitials = Profile.initialsFor(name),
+            )
+        } else {
+            Profile(
+                id = UUID.randomUUID().toString(),
+                displayName = name,
+                avatarInitials = Profile.initialsFor(name),
+                level = 1,
+                xp = prefs.getXp(),
+                coins = prefs.getCoins(),
+                createdAtEpochMs = System.currentTimeMillis(),
+            )
         }
-        val displayName = prefs.getProfileName() ?: "Player"
-        val profile = Profile(
-            id = prefs.getProfileId() ?: UUID.randomUUID().toString(),
-            displayName = displayName,
-            avatarInitials = Profile.initialsFor(displayName),
-            level = 1,
-            xp = prefs.getXp(),
-            coins = prefs.getCoins(),
-            createdAtEpochMs = System.currentTimeMillis(),
-        )
         prefs.setProfile(profile.id, profile.displayName)
         cachedProfile = profile
+        sessionUpdates.value = AuthSessionState.SignedIn(profile)
         return Result.success(profile)
+    }
+
+    override suspend fun resetPassword(email: String): Result<Unit> {
+        AuthValidation.emailError(email)?.let { return Result.failure(IllegalArgumentException(it)) }
+        // No-op placeholder: no server in offline mode, so no email is
+        // sent. Success keeps the UI flow identical to the Supabase
+        // mode, where the same call sends a real reset email.
+        return Result.success(Unit)
+    }
+
+    override suspend fun resendConfirmation(email: String): Result<Unit> {
+        AuthValidation.emailError(email)?.let { return Result.failure(IllegalArgumentException(it)) }
+        // No-op placeholder, same reason as resetPassword: offline
+        // sign-up never needs confirmation, so there is nothing to resend.
+        return Result.success(Unit)
     }
 
     override suspend fun signOut() {
         cachedProfile = null
         prefs.clearProfile()
+        sessionUpdates.value = AuthSessionState.SignedOut
+    }
+
+    /**
+     * Phase 7: permanent account deletion, offline edition. There is
+     * no server in offline mode, so deletion means wiping everything
+     * this device holds for the account: the stored profile and
+     * pairing in DataStore, and every Room table (matches, notes,
+     * chat, hearts, treats, dares, restores). Settings/theme are
+     * cleared too, so the next launch is a fresh install. There is
+     * nothing to delete server-side offline, so this always succeeds.
+     */
+    override suspend fun deleteAccount(): Result<Unit> = runCatching {
+        cachedProfile = null
+        db.clearAllTables()
+        prefs.clearAll()
+        sessionUpdates.value = AuthSessionState.SignedOut
     }
 
     override fun isConfigured(): Boolean = SupabaseConfig.isConfigured()
-
-    private fun isValidEmail(email: String): Boolean {
-        val trimmed = email.trim()
-        return trimmed.contains("@") && trimmed.substringAfter("@").contains(".") &&
-            trimmed.indexOf("@") > 0
-    }
 }

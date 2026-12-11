@@ -1,6 +1,8 @@
 package com.duoplay.app.presentation.screens
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,11 +35,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.duoplay.app.presentation.viewmodel.HomeViewModel
 import com.duoplay.app.presentation.viewmodel.SettingsViewModel
 import com.duoplay.app.presentation.viewmodel.StatsViewModel
@@ -57,8 +62,15 @@ fun ProfileScreen(
 ) {
     val homeState by homeViewModel.state.collectAsState()
     val statsState by statsViewModel.state.collectAsState()
-    var editingName by remember { mutableStateOf(false) }
-    var nameDraft by remember { mutableStateOf("") }
+    var editingName by rememberSaveable { mutableStateOf(false) }
+    var nameDraft by rememberSaveable { mutableStateOf("") }
+
+    // Refresh on return (Phase 4 item 10): level, XP and milestones
+    // move when games are recorded elsewhere.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        homeViewModel.refresh()
+        statsViewModel.refresh()
+    }
 
     val profile = homeState.profile
     val displayName = homeState.displayName.ifBlank { "Player One" }
@@ -71,10 +83,10 @@ fun ProfileScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Profile") },
+                title = { Text(stringResource(R.string.profile)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
             )
@@ -122,7 +134,7 @@ fun ProfileScreen(
                             nameDraft = displayName
                             editingName = true
                         }) {
-                            Icon(Icons.Filled.Edit, contentDescription = "Edit display name")
+                            Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.profile_edit_display_name))
                         }
                     }
                     Text(
@@ -133,13 +145,12 @@ fun ProfileScreen(
                 }
             }
             item {
-                Text(text = "Achievements", style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.achievements), style = MaterialTheme.typography.titleLarge)
             }
             val achieved = statsState.milestones.filter { it.achieved }
             if (achieved.isEmpty()) {
                 item {
-                    Text(
-                        text = "No achievements yet. Play matches to earn them.",
+                    Text(stringResource(R.string.profile_no_achievements_yet_play_matches_to_earn),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -167,12 +178,12 @@ fun ProfileScreen(
     if (editingName) {
         AlertDialog(
             onDismissRequest = { editingName = false },
-            title = { Text("Edit display name") },
+            title = { Text(stringResource(R.string.profile_edit_display_name)) },
             text = {
                 OutlinedTextField(
                     value = nameDraft,
                     onValueChange = { nameDraft = it },
-                    label = { Text("Display name") },
+                    label = { Text(stringResource(R.string.auth_display_name)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -186,10 +197,10 @@ fun ProfileScreen(
                         }
                         editingName = false
                     },
-                ) { Text("Save") }
+                ) { Text(stringResource(R.string.save)) }
             },
             dismissButton = {
-                TextButton(onClick = { editingName = false }) { Text("Cancel") }
+                TextButton(onClick = { editingName = false }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }

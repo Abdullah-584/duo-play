@@ -2,6 +2,7 @@ package com.duoplay.app.presentation.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.duoplay.app.core.util.DateUtils
 import com.duoplay.app.domain.engine.HeartsEngine
 import com.duoplay.app.domain.engine.StreakRestoreEngine
 import com.duoplay.app.domain.engine.TreatCatalog
@@ -16,6 +17,7 @@ import com.duoplay.app.domain.model.TreatRequest
 import com.duoplay.app.domain.model.TreatStatus
 import com.duoplay.app.domain.repository.AuthRepository
 import com.duoplay.app.domain.repository.ChatRepository
+import com.duoplay.app.domain.repository.DailyRepository
 import com.duoplay.app.domain.repository.HeartsRepository
 import com.duoplay.app.domain.repository.PairingRepository
 import com.duoplay.app.domain.repository.StreakRepository
@@ -25,7 +27,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.time.LocalDate
 import java.util.UUID
 import javax.inject.Inject
 
@@ -53,11 +54,10 @@ data class HeartsUiState(
  * this view model only resolves who the sender/receiver are, builds the
  * requests and surfaces success/error messages.
  *
- * Streak restore honesty note: when a streak breaks, the length of the
- * broken streak is not retained anywhere, so a restore continues the streak
- * from the missed day with a fresh count of 1 (playing the next day makes
- * it 2). The restore card text says exactly that; the restored count is
- * never presented as the old streak length.
+ * Streak restore: the length the streak had before the missed day is
+ * retained as [com.duoplay.app.domain.model.StreakInfo.lastStreakDays],
+ * and a restore brings that length back (see [restoreStreak]) — it no
+ * longer restarts the streak at 1.
  */
 @HiltViewModel
 class HeartsViewModel @Inject constructor(
@@ -66,6 +66,7 @@ class HeartsViewModel @Inject constructor(
     private val authRepository: AuthRepository,
     private val streakRepository: StreakRepository,
     private val chatRepository: ChatRepository,
+    private val dailyRepository: DailyRepository,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(HeartsUiState())
@@ -86,6 +87,9 @@ class HeartsViewModel @Inject constructor(
     /**
      * Loads the current profile and pair. Returns null when there is no
      * signed-in profile; the partner id is blank when the user is unpaired.
+     * The pair may be ARCHIVED (see [isActivePair]): history (treats,
+     * dares, transactions) still loads for it, but new economy actions
+     * must refuse it — see the gates in the action methods below.
      */
     private suspend fun loadIdentity(): Triple<Profile, Pair?, String>? {
         val profile = authRepository.currentProfile() ?: return null
@@ -97,6 +101,22 @@ class HeartsViewModel @Inject constructor(
         }
         return Triple(profile, pair, partnerId)
     }
+
+    /**
+     * True only for a live pairing. An archived pair (unpaired, history
+     * kept) counts as unpaired for every new action: buying, treats,
+     * dares, daily claims and streak restores all need a current pair.
+     */
+    private fun isActivePair(pair: Pair?): Boolean =
+        pair != null && pair.archivedAtEpochMs == null
+
+    /** Message for an action refused because there is no live pairing. */
+    private fun noPairMessage(pair: Pair?): String =
+        if (pair?.archivedAtEpochMs != null) {
+            "You are no longer paired. Pair again to do that."
+        } else {
+            "Pair with your partner first."
+        }
 
     fun refresh() {
         viewModelScope.launch {
@@ -116,7 +136,7 @@ class HeartsViewModel @Inject constructor(
                 val treats = if (pairId != null) heartsRepository.treats(pairId) else emptyList()
                 val dares = if (pairId != null) heartsRepository.dares(pairId) else emptyList()
                 val restoresUsed = if (pairId != null) {
-                    heartsRepository.restoresThisMonth(pairId, StreakRestoreEngine.monthKey(LocalDate.now().toString())).size
+                    heartsRepository.restoresThisMonth(pairId, StreakRestoreEngine.monthKey(DateUtils.todayString())).size
                 } else {
                     0
                 }
@@ -151,6 +171,15 @@ class HeartsViewModel @Inject constructor(
                     return@launch
                 }
                 val (profile, pair, _) = identity
+                // A theme purchase writes a transaction row under the
+                // pair id; online without a live pair there is no real
+                // pair id to write under, so do not attempt the call (the
+                // Supabase guard would reject the "local" bucket id).
+                // An archived pair is not a live pair either.
+                if (authRepository.isConfigured() && !isActivePair(pair)) {
+                    setMessage(noPairMessage(pair))
+                    return@launch
+                }
                 val result = heartsRepository.buyTheme(profile.id, pair?.id ?: "local", themeId)
                 result.onSuccess {
                     setMessage("Theme unlocked.")
@@ -217,7 +246,11 @@ class HeartsViewModel @Inject constructor(
                 }
                 val (profile, pair, partnerId) = identity
                 if (pair == null || partnerId.isBlank()) {
-                    setMessage("Pair with your partner first.")
+                    setMessage(noPairMessage(pair))
+                    return@launch
+                }
+                if (pair.archivedAtEpochMs != null) {
+                    setMessage(noPairMessage(pair))
                     return@launch
                 }
                 val request = TreatRequest(
@@ -276,7 +309,11 @@ class HeartsViewModel @Inject constructor(
                 }
                 val (profile, pair, partnerId) = identity
                 if (pair == null || partnerId.isBlank()) {
-                    setMessage("Pair with your partner first.")
+                    setMessage(noPairMessage(pair))
+                    return@launch
+                }
+                if (pair.archivedAtEpochMs != null) {
+                    setMessage(noPairMessage(pair))
                     return@launch
                 }
                 val dare = DareRequest(
@@ -306,7 +343,9 @@ class HeartsViewModel @Inject constructor(
     fun updateDare(id: String, status: DareStatus) {
         viewModelScope.launch {
             try {
-                // On COMPLETED the repository awards 10 hearts to the recipient.
+                // On COMPLETED the repository awards 10 hearts to the
+                // recipient — server-side, in the same transaction as
+                // the status change (respond_dare).
                 val result = heartsRepository.updateDareStatus(id, status)
                 result.onSuccess { refresh() }
                     .onFailure { error ->
@@ -318,7 +357,15 @@ class HeartsViewModel @Inject constructor(
         }
     }
 
-    /** Claims the daily-challenge reward (15 hearts) for [date] (yyyy-MM-dd). */
+    /**
+     * Claims the daily-challenge reward (15 hearts) for [date] (yyyy-MM-dd).
+     * The claim is only honest when the challenge is actually done: until
+     * Phase 4 item 6 this paid out even at 0 progress, because nothing
+     * ever updated progress. [GameViewModel.recordMatch] now advances
+     * progress on every finished game, and this gate refuses the claim
+     * until the challenge is complete. The server still enforces
+     * once-per-day (claim_daily) as the backstop.
+     */
     fun claimChallengeReward(date: String) {
         viewModelScope.launch {
             try {
@@ -329,7 +376,16 @@ class HeartsViewModel @Inject constructor(
                 }
                 val (profile, pair, _) = identity
                 if (pair == null) {
-                    setMessage("Pair with your partner first.")
+                    setMessage(noPairMessage(pair))
+                    return@launch
+                }
+                if (pair.archivedAtEpochMs != null) {
+                    setMessage(noPairMessage(pair))
+                    return@launch
+                }
+                val challenge = dailyRepository.todayChallenge(date)
+                if (!challenge.isDone) {
+                    setMessage("Finish the daily challenge first.")
                     return@launch
                 }
                 val result = heartsRepository.claimDaily(profile.id, pair.id, date, "challenge")
@@ -345,7 +401,11 @@ class HeartsViewModel @Inject constructor(
         }
     }
 
-    /** Claims a daily-task reward (5 hearts) for [taskId] on [date] (yyyy-MM-dd). */
+    /**
+     * Claims a daily-task reward (5 hearts) for [taskId] on [date] (yyyy-MM-dd).
+     * Same completion gate as [claimChallengeReward]: the task must be
+     * done before the hearts pay out.
+     */
     fun claimTaskReward(taskId: String, date: String) {
         viewModelScope.launch {
             try {
@@ -356,7 +416,16 @@ class HeartsViewModel @Inject constructor(
                 }
                 val (profile, pair, _) = identity
                 if (pair == null) {
-                    setMessage("Pair with your partner first.")
+                    setMessage(noPairMessage(pair))
+                    return@launch
+                }
+                if (pair.archivedAtEpochMs != null) {
+                    setMessage(noPairMessage(pair))
+                    return@launch
+                }
+                val task = dailyRepository.todayTasks(date).firstOrNull { it.id == taskId }
+                if (task == null || !task.isDone) {
+                    setMessage("Finish the task first.")
                     return@launch
                 }
                 val result = heartsRepository.claimDaily(profile.id, pair.id, date, "task:$taskId")
@@ -374,10 +443,18 @@ class HeartsViewModel @Inject constructor(
 
     /**
      * Restores a broken streak from the missed day. Eligibility and price
-     * come from [StreakRestoreEngine]; the spend is recorded first, then the
-     * streak is restored to a fresh count of 1 from the missed day (the
-     * broken streak length is not retained anywhere, so it is never
-     * presented as restored), and the restore is recorded.
+     * come from [StreakRestoreEngine]; [HeartsRepository.recordRestore]
+     * is the single paid step — it charges the hearts and records the
+     * restore atomically (online: the server's restore_streak function;
+     * offline: the local repository charges first, then records). The
+     * local streak is only restored after that succeeds, so a failed
+     * charge never restores a streak.
+     *
+     * The restore brings back the PREVIOUS streak length: the length
+     * the streak had before the missed day ([StreakInfo.lastStreakDays])
+     * is passed as the previous length to both the paid record and the
+     * local restore, so playing the next day continues from that
+     * length instead of restarting at 1.
      */
     fun restoreStreak() {
         viewModelScope.launch {
@@ -389,11 +466,24 @@ class HeartsViewModel @Inject constructor(
                 }
                 val (profile, pair, _) = identity
                 if (pair == null) {
-                    setMessage("Pair with your partner first.")
+                    setMessage(noPairMessage(pair))
                     return@launch
                 }
-                val today = LocalDate.now().toString()
+                if (pair.archivedAtEpochMs != null) {
+                    setMessage(noPairMessage(pair))
+                    return@launch
+                }
+                // A streak/daily day is a UTC calendar date (Phase 4
+                // date rule).
+                val today = DateUtils.todayString()
                 val streak = streakRepository.streak(pair.id)
+                // Nothing to bring back when there was no streak before
+                // the missed day.
+                val previousDays = streak.lastStreakDays
+                if (previousDays <= 0) {
+                    setMessage("No streak to restore.")
+                    return@launch
+                }
                 val restoresUsed = heartsRepository.restoresThisMonth(
                     pair.id,
                     StreakRestoreEngine.monthKey(today),
@@ -423,25 +513,30 @@ class HeartsViewModel @Inject constructor(
                     setMessage("No streak to restore.")
                     return@launch
                 }
-                val spendResult = heartsRepository.spend(profile.id, pair.id, cost, "streak_restore")
-                if (spendResult.isFailure) {
-                    val error = spendResult.exceptionOrNull()
-                    setMessage(error?.message?.takeIf { it.isNotBlank() } ?: "Not enough hearts.")
-                    return@launch
-                }
-                streakRepository.restoreStreak(pair.id, missedDate, 1)
-                heartsRepository.recordRestore(
+                // The single paid step: charge + record atomically.
+                // Only after it succeeds is the local streak restored,
+                // so a failed charge (not enough hearts, monthly limit
+                // reached, already restored) never restores a streak.
+                // The previous length is the streak length before the
+                // missed day, so the restore brings that length back.
+                val restoreResult = heartsRepository.recordRestore(
                     StreakRestoreRecord(
                         id = UUID.randomUUID().toString(),
                         pairId = pair.id,
                         profileId = profile.id,
                         restoredDate = missedDate,
-                        previousStreakDays = 1,
+                        previousStreakDays = previousDays,
                         cost = cost,
                         monthKey = StreakRestoreEngine.monthKey(today),
                         createdAtEpochMs = System.currentTimeMillis(),
                     ),
                 )
+                if (restoreResult.isFailure) {
+                    val error = restoreResult.exceptionOrNull()
+                    setMessage(error?.message?.takeIf { it.isNotBlank() } ?: "Not enough hearts.")
+                    return@launch
+                }
+                streakRepository.restoreStreak(pair.id, missedDate, previousDays)
                 setMessage("Streak restored from $missedDate.")
                 refresh()
             } catch (e: Exception) {

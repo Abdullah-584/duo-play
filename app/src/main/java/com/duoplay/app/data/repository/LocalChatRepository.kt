@@ -5,6 +5,9 @@ import com.duoplay.app.data.local.toDomain
 import com.duoplay.app.data.local.toEntity
 import com.duoplay.app.domain.model.ChatMessage
 import com.duoplay.app.domain.repository.ChatRepository
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flow
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -21,6 +24,9 @@ class LocalChatRepository @Inject constructor(
 
     private val messages = mutableListOf<ChatMessage>()
     private val loadedPairs = mutableSetOf<String>()
+
+    /** New messages sent through this repository, for [observeMessages]. */
+    private val newMessages = MutableSharedFlow<ChatMessage>(extraBufferCapacity = 64)
 
     private suspend fun ensureLoaded(pairId: String) {
         if (!loadedPairs.add(pairId)) return
@@ -43,6 +49,21 @@ class LocalChatRepository @Inject constructor(
         messages.removeAll { it.id == message.id }
         messages.add(message)
         runCatching { db.chatDao().insert(message.toEntity()) }
+        newMessages.tryEmit(message)
         return Result.success(Unit)
+    }
+
+    /**
+     * Emits the stored messages for [pairId] first (oldest first),
+     * then every message sent afterwards. A message sent between the
+     * snapshot and the subscription is emitted twice at most; callers
+     * dedupe by id (see ChatMessageMerge), mirroring
+     * LocalLiveMatchRepository.observeMoves.
+     */
+    override fun observeMessages(pairId: String): Flow<ChatMessage> = flow {
+        for (message in messages(pairId)) emit(message)
+        newMessages.collect { message ->
+            if (message.pairId == pairId) emit(message)
+        }
     }
 }

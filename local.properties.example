@@ -1,4 +1,16 @@
-# Copy this file to local.properties and fill in your own Supabase project values.
-# Never commit local.properties or real keys.
+# Copy this file to local.properties and fill in your own values.
+# Never commit local.properties or real keys — it is git-ignored.
+
+# --- Supabase (required for online play; the app runs offline without these) ---
 supabase.url=https://YOUR-PROJECT.supabase.co
 supabase.anonKey=YOUR-ANON-KEY-HERE
+
+# --- Release signing (Phase 7; optional on a machine without a keystore) ---
+# Create your own keystore ONCE on your PC (see README "Phase 7" for the
+# exact keytool command), then point these at it. When these are absent the
+# release build signs with the debug key and prints a warning instead of
+# failing. NEVER commit a keystore file (.jks / .keystore are git-ignored).
+# release.storeFile=duoplay-release.keystore
+# release.storePassword=YOUR-STORE-PASSWORD
+# release.keyAlias=duoplay
+# release.keyPassword=YOUR-KEY-PASSWORD

@@ -65,14 +65,21 @@ object AppModule {
     @Provides
     @Singleton
     fun provideAppDatabase(@ApplicationContext context: Context): AppDatabase =
+        // Phase 7: real migration for v2 -> v3 (MIGRATION_2_3 adds
+        // matches.status). The old fallbackToDestructiveMigration()
+        // is gone: it silently wiped the offline cache on every
+        // schema change. Only v1 — whose schema was never recorded
+        // and which never shipped to Play — still rebuilds
+        // destructively (fallbackToDestructiveMigrationFrom(1)).
         Room.databaseBuilder(context, AppDatabase::class.java, "duoplay.db")
-            .fallbackToDestructiveMigration()
+            .addMigrations(AppDatabase.MIGRATION_2_3)
+            .fallbackToDestructiveMigrationFrom(1)
             .build()
 
     @Provides
     @Singleton
-    fun provideAuthRepository(prefs: PreferencesStore): AuthRepository =
-        if (SupabaseConfig.isConfigured()) SupabaseAuthRepository() else LocalAuthRepository(prefs)
+    fun provideAuthRepository(prefs: PreferencesStore, db: AppDatabase): AuthRepository =
+        if (SupabaseConfig.isConfigured()) SupabaseAuthRepository() else LocalAuthRepository(prefs, db)
 
     @Provides
     @Singleton
@@ -106,7 +113,10 @@ object AppModule {
     @Provides
     @Singleton
     fun provideStreakRepository(prefs: PreferencesStore): StreakRepository =
-        LocalStreakRepository(prefs)
+        // Phase 4: the server streak row is the authority when
+        // Supabase is configured, so both phones agree; offline the
+        // local repository keeps the same rules in preferences.
+        if (SupabaseConfig.isConfigured()) SupabaseStreakRepository() else LocalStreakRepository(prefs)
 
     @Provides
     @Singleton

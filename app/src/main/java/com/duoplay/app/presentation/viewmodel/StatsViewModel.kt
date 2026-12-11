@@ -2,10 +2,13 @@ package com.duoplay.app.presentation.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.duoplay.app.core.util.resolvePlayerNames
 import com.duoplay.app.domain.model.GameStats
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.HeadToHeadStats
 import com.duoplay.app.domain.model.MatchRecord
+import com.duoplay.app.domain.model.Pair
+import com.duoplay.app.domain.repository.AuthRepository
 import com.duoplay.app.domain.repository.MatchRepository
 import com.duoplay.app.domain.repository.PairingRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -29,12 +32,17 @@ data class StatsUiState(
     val recent: List<MatchRecord> = emptyList(),
     val milestones: List<Milestone> = emptyList(),
     val pairId: String? = null,
+    val pair: Pair? = null,
+    /** Display names for the two slots (see resolvePlayerNames). */
+    val playerOneName: String = "Player One",
+    val playerTwoName: String = "Player Two",
 )
 
 @HiltViewModel
 class StatsViewModel @Inject constructor(
     private val matchRepository: MatchRepository,
     private val pairingRepository: PairingRepository,
+    private val authRepository: AuthRepository,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(StatsUiState())
@@ -52,6 +60,7 @@ class StatsViewModel @Inject constructor(
             val headToHead = matchRepository.headToHead(pairId)
             val perGame = matchRepository.perGameStats(pairId)
             val recent = matchRepository.recentMatches(pairId, 10)
+            val names = resolvePlayerNames(authRepository.currentProfile(), pair)
             _state.update {
                 it.copy(
                     loading = false,
@@ -60,6 +69,9 @@ class StatsViewModel @Inject constructor(
                     recent = recent,
                     milestones = buildMilestones(headToHead, perGame),
                     pairId = pairId,
+                    pair = pair,
+                    playerOneName = names.playerOne,
+                    playerTwoName = names.playerTwo,
                 )
             }
         }
@@ -91,7 +103,13 @@ class StatsViewModel @Inject constructor(
                 achieved = headToHead.totalGames >= 50,
             ),
             Milestone(
-                title = "5 wins in a row by one player",
+                // The logic below counts TOTAL wins (max of the two
+                // players' win totals), not consecutive wins: no
+                // win-sequence data is available here, so the old
+                // title ("5 wins in a row by one player") described a
+                // streak the code never measured. The text now says
+                // what the logic checks.
+                title = "5 wins by one player",
                 description = "One player reaches 5 total wins.",
                 achieved = maxOf(headToHead.winsOne, headToHead.winsTwo) >= 5,
             ),

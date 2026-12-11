@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DuoPlay Phase 6 icon. Original vector art: 24x24 grid, 2.2 stroke, round caps/joins. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M7,1.5 H17 A5.5,5.5 0 0,1 22.5,7 V17 A5.5,5.5 0 0,1 17,22.5 H7 A5.5,5.5 0 0,1 1.5,17 V7 A5.5,5.5 0 0,1 7,1.5 Z"
+        android:fillColor="@color/duoplay_gold_tint" />
+    <path
+        android:pathData="M6,6 H18 V18 H6 Z"
+        android:fillColor="@color/duoplay_paper"
+        android:strokeColor="@color/duoplay_plum"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M6,6 H12 V12 H6 Z"
+        android:fillColor="@color/duoplay_plum" />
+    <path
+        android:pathData="M12,12 H18 V18 H12 Z"
+        android:fillColor="@color/duoplay_plum" />
+    <path
+        android:pathData="M15.4,12 a3.4,3.4 0 1,0 -6.8,0 a3.4,3.4 0 1,0 6.8,0"
+        android:fillColor="@color/duoplay_coral" />
+    <path
+        android:pathData="M10,11.2 L10.6,9.6 L12,10.6 L13.4,9.6 L14,11.2"
+        android:strokeColor="@color/duoplay_marigold"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

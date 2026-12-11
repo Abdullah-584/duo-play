@@ -1,14 +1,15 @@
 package com.duoplay.app.presentation.screens.games
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -28,7 +30,15 @@ import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.PlayerId
+import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.presentation.viewmodel.GameViewModel
+import com.duoplay.app.presentation.components.DuoButton
+import com.duoplay.app.presentation.components.DuoFilterChip
+import com.duoplay.app.presentation.components.PaperBoardCard
+import com.duoplay.app.presentation.components.WordTile
+import com.duoplay.app.presentation.components.rememberGatedHaptics
+import com.duoplay.app.presentation.components.tokenTextFieldColors
+import com.duoplay.app.presentation.viewmodel.OnlineConnectionState
 import kotlinx.coroutines.delay
 import java.util.UUID
 
@@ -42,23 +52,41 @@ fun WordDuelScreen(
     mode: GameMode,
     onExit: () -> Unit,
     viewModel: GameViewModel = hiltViewModel(),
+    /**
+     * Called once when the game ends, with the winner (null for a
+     * draw), the two scores and the detail line for the full-screen
+     * result (Phase 6: the old EndGameDialog is gone). Defaults to a
+     * no-op so previews and tests can omit it.
+     */
+    onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    // Phase 5: settings-gated haptics — off means no vibration anywhere.
+    val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val engine = remember { WordDuelEngine() }
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
+    val recordError by viewModel.recordError.collectAsState()
+    val nameOne by viewModel.playerOneName.collectAsState()
+    val nameTwo by viewModel.playerTwoName.collectAsState()
+    val onlineConnection by viewModel.onlineConnection.collectAsState()
+    // Phase 6: whether the result screen asked for a rematch
+    // (see GameViewModel.rematchRequested). Read at composition
+    // time, so the record effect, the restart effect and the
+    // result navigation below all agree about a rematch return.
+    val rematchRequested by viewModel.rematchRequested.collectAsState()
     var effectiveMode by remember { mutableStateOf(mode) }
     var subMode by remember { mutableStateOf(WordSubMode.WORDLE) }
-    var answer by remember { mutableStateOf(engine.randomWord()) }
-    var scrambleWord by remember { mutableStateOf(engine.randomScrambleWord()) }
-    var scrambled by remember { mutableStateOf(engine.scramble(scrambleWord, kotlin.random.Random.Default)) }
-    var guess by remember { mutableStateOf("") }
-    var guesses by remember { mutableStateOf<List<String>>(emptyList()) }
-    var attempts by remember { mutableStateOf(0) }
-    var round by remember { mutableStateOf(1) }
-    var scoreOne by remember { mutableStateOf(0) }
-    var scoreTwo by remember { mutableStateOf(0) }
-    var message by remember { mutableStateOf("") }
-    var roundOver by remember { mutableStateOf(false) }
-    var botThinking by remember { mutableStateOf(false) }
+    var answer by rememberSaveable { mutableStateOf(engine.randomWord()) }
+    var scrambleWord by rememberSaveable { mutableStateOf(engine.randomScrambleWord()) }
+    var scrambled by rememberSaveable { mutableStateOf(engine.scramble(scrambleWord, kotlin.random.Random.Default)) }
+    var guess by rememberSaveable { mutableStateOf("") }
+    var guesses by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var attempts by rememberSaveable { mutableStateOf(0) }
+    var round by rememberSaveable { mutableStateOf(1) }
+    var scoreOne by rememberSaveable { mutableStateOf(0) }
+    var scoreTwo by rememberSaveable { mutableStateOf(0) }
+    var message by rememberSaveable { mutableStateOf("") }
+    var roundOver by rememberSaveable { mutableStateOf(false) }
+    var botThinking by rememberSaveable { mutableStateOf(false) }
 
     val duelOver = round > 5
     val winner: PlayerId? = when {
@@ -81,8 +109,11 @@ fun WordDuelScreen(
     // attempts used). Online play is Wordle mode only.
     val onlineMoves by viewModel.onlineMoves.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
-    var onlineMatchId by remember { mutableStateOf<String?>(null) }
-    var onlineSetupSentFor by remember { mutableStateOf<String?>(null) }
+    // The SERVER match id (same on both phones), from the ViewModel —
+    // never a client-generated id. The host derives the setup seed
+    // from it, so both devices play the same words.
+    val onlineMatchId by viewModel.onlineMatchId.collectAsState()
+    var onlineSetupSentFor by rememberSaveable { mutableStateOf<String?>(null) }
     var onlineLocalActor by remember { mutableStateOf(PlayerId.ONE) }
     val onlineSetup = remember(onlineMoves) {
         onlineMoves.mapNotNull { engine.setupFromJson(it.moveJson) }.firstOrNull()
@@ -129,6 +160,12 @@ fun WordDuelScreen(
     }
     val onlineISolvedCurrent = onlineCurrentWord != null &&
         onlineMyGuesses.any { it.equals(onlineCurrentWord, ignoreCase = true) }
+    // This device has finished the current round (solved it, or used
+    // all 6 attempts). The partner's guesses — with their coloured
+    // feedback — stay hidden until then: each guess leaks letter
+    // information about the shared word, so showing them early would
+    // let this device solve the round from the partner's work.
+    val onlineIFinishedCurrent = onlineISolvedCurrent || onlineMyGuesses.size >= 6
     val onlineCanGuess = onlineSeed != null && onlineCurrentRound != null && !onlineDuelOver &&
         !onlineISolvedCurrent && onlineMyGuesses.size < 6
 
@@ -145,7 +182,6 @@ fun WordDuelScreen(
 
     fun startOnlineMatch() {
         val record = onlineRecord()
-        onlineMatchId = record.id
         onlineSetupSentFor = null
         onlineLocalActor = PlayerId.ONE
         viewModel.setOnlineTurnMode(true)
@@ -251,6 +287,7 @@ fun WordDuelScreen(
     }
 
     fun submitWordleGuess() {
+        haptics.tap()
         if (effectiveMode == GameMode.ONLINE) {
             val roundIndex = onlineCurrentRound ?: return
             val word = guess.trim().lowercase()
@@ -299,6 +336,7 @@ fun WordDuelScreen(
     }
 
     fun submitScrambleGuess() {
+        haptics.tap()
         val word = guess.trim().lowercase()
         if (word.equals(scrambleWord, ignoreCase = true)) {
             val points = engine.scoreFor(attempts + 1)
@@ -317,17 +355,32 @@ fun WordDuelScreen(
     val displayDuelOver = if (effectiveMode == GameMode.ONLINE) onlineDuelOver else duelOver
     val displayWinner = if (effectiveMode == GameMode.ONLINE) onlineWinner else winner
 
+    // Phase 6: returning from the full-screen result via Rematch
+    // restarts the game (the old EndGameDialog's Rematch did this
+    // inline). This runs before the scaffold content below, so the
+    // finished board is reset before the result navigation could
+    // re-fire on return.
+    LaunchedEffect(rematchRequested) {
+        if (rematchRequested) {
+            viewModel.clearRematchRequest()
+            reset()
+        }
+    }
+
     val turnText = when {
         effectiveMode == GameMode.ONLINE && onlineSetup == null -> "Waiting for the duel to start"
         effectiveMode == GameMode.ONLINE && onlineDuelOver -> "Duel finished"
         effectiveMode == GameMode.ONLINE -> "Round ${(onlineCurrentRound ?: 4) + 1} of 5. Both players guess the same word."
         duelOver -> "Duel finished"
         roundOver -> "Round $round done. Start the next round."
-        subMode == WordSubMode.WORDLE -> "Round $round of 5. ${if (guesserIsOne) "Player One" else "Player Two"} guesses the 5 letter word."
-        else -> "Round $round of 5. ${if (guesserIsOne) "Player One" else "Player Two"} unscrambles the word."
+        subMode == WordSubMode.WORDLE -> "Round $round of 5. ${if (guesserIsOne) nameOne else nameTwo} guesses the 5 letter word."
+        else -> "Round $round of 5. ${if (guesserIsOne) nameOne else nameTwo} unscrambles the word."
     }
 
     GameScreenScaffold(
+        recordError = recordError,
+        onRetryRecord = { viewModel.retryRecordMatch() },
+        onDismissRecordError = { viewModel.clearRecordError() },
         title = "Word Duel",
         scoreOne = displayScoreOne,
         scoreTwo = displayScoreTwo,
@@ -335,16 +388,20 @@ fun WordDuelScreen(
         mode = effectiveMode,
         onlineConfigured = onlineConfigured,
         isPartnerTurn = false,
+        playerOneName = nameOne,
+        playerTwoName = nameTwo,
+        onlineError = onlineConnection == OnlineConnectionState.ERROR,
         onPlayLocalInstead = { effectiveMode = GameMode.LOCAL },
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
     ) {
+        val colors = DuoPlayThemeTokens.colors
         if (effectiveMode == GameMode.ONLINE) {
             if (onlineSetup == null) {
-                Text(
-                    text = "Waiting for the duel to start. The host sends the shared word when the match opens.",
+                Text(stringResource(R.string.word_duel_waiting_for_the_duel_to_start_the_host_s),
                     style = MaterialTheme.typography.bodyMedium,
+                    color = colors.bodyText,
                 )
             } else {
                 // Finished rounds, with the word revealed now the round is over.
@@ -354,54 +411,59 @@ fun WordDuelScreen(
                         val word = onlineSeed?.let { engine.wordForRound(it, roundIndex) }.orEmpty()
                         Text(
                             text = "Round ${roundIndex + 1}: the word was ${word.uppercase()}. " +
-                                "Player One " + if (result.solvedOne) "solved it" else "did not solve it" +
-                                " (${result.scoreOne} points). Player Two " +
+                                "$nameOne " + if (result.solvedOne) "solved it" else "did not solve it" +
+                                " (${result.scoreOne} points). $nameTwo " +
                                 if (result.solvedTwo) "solved it" else "did not solve it" +
                                 " (${result.scoreTwo} points).",
                             style = MaterialTheme.typography.bodyMedium,
+                            color = colors.bodyText,
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                     }
                 }
                 if (onlineDuelOver) {
                     Text(
-                        text = "Duel finished. Points: Player One $onlineScoreOne - $onlineScoreTwo Player Two.",
+                        text = "Duel finished. Points: $nameOne $onlineScoreOne - $onlineScoreTwo $nameTwo.",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = colors.bodyText,
                     )
                 } else if (onlineCurrentRound != null && onlineCurrentWord != null) {
                     val roundIndex = onlineCurrentRound
                     if (!onlineConfigured) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
+                        // Player names can be long: scroll rather than clip.
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        ) {
+                            DuoFilterChip(
                                 selected = onlineActor == PlayerId.ONE,
                                 onClick = { onlineLocalActor = PlayerId.ONE },
-                                label = { Text("Guessing as Player One") },
+                                label = "Guessing as $nameOne",
                             )
-                            FilterChip(
+                            DuoFilterChip(
                                 selected = onlineActor == PlayerId.TWO,
                                 onClick = { onlineLocalActor = PlayerId.TWO },
-                                label = { Text("Guessing as Player Two") },
+                                label = "Guessing as $nameTwo",
                             )
                         }
                         Spacer(modifier = Modifier.height(16.dp))
                     }
-                    Text(
-                        text = "Your guesses:",
+                    Text(stringResource(R.string.word_duel_your_guesses),
                         style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
                     )
                     onlineMyGuesses.forEach { past ->
                         val feedback = engine.feedback(past, onlineCurrentWord)
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             past.uppercase().forEachIndexed { i, ch ->
                                 val result = feedback.getOrNull(i)
-                                Text(
-                                    text = ch.toString(),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = when (result) {
-                                        LetterResult.CORRECT -> MaterialTheme.colorScheme.primary
-                                        LetterResult.PRESENT -> MaterialTheme.colorScheme.secondary
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
+                                WordTile(
+                                    letter = ch,
+                                    result = result ?: LetterResult.ABSENT,
+                                    modifier = Modifier.weight(1f),
                                 )
                             }
                         }
@@ -410,47 +472,60 @@ fun WordDuelScreen(
                     Text(
                         text = "Attempts used: ${onlineMyGuesses.size} / 6",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = colors.bodyText,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Partner guesses (${onlinePartnerGuesses.size}):",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    onlinePartnerGuesses.forEach { past ->
-                        val feedback = engine.feedback(past, onlineCurrentWord)
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            past.uppercase().forEachIndexed { i, ch ->
-                                val result = feedback.getOrNull(i)
-                                Text(
-                                    text = ch.toString(),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = when (result) {
-                                        LetterResult.CORRECT -> MaterialTheme.colorScheme.primary
-                                        LetterResult.PRESENT -> MaterialTheme.colorScheme.secondary
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
+                    // The partner's guesses stay hidden until this
+                    // device has finished the round (see
+                    // onlineIFinishedCurrent): their feedback leaks
+                    // letter information about the shared word.
+                    if (onlineIFinishedCurrent) {
+                        Text(
+                            text = "Partner guesses (${onlinePartnerGuesses.size}):",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.ink,
+                        )
+                        onlinePartnerGuesses.forEach { past ->
+                            val feedback = engine.feedback(past, onlineCurrentWord)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                past.uppercase().forEachIndexed { i, ch ->
+                                    val result = feedback.getOrNull(i)
+                                    WordTile(
+                                        letter = ch,
+                                        result = result ?: LetterResult.ABSENT,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
+                            Spacer(modifier = Modifier.height(4.dp))
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
+                    } else {
+                        Text(
+                            text = "Partner has made ${onlinePartnerGuesses.size} guess(es) this round.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.bodyText,
+                        )
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                     if (onlineCanGuess) {
                         OutlinedTextField(
                             value = guess,
                             onValueChange = { guess = it.filter { ch -> ch.isLetter() }.take(5).lowercase() },
-                            label = { Text("Your guess (5 letters)") },
+                            label = { Text(stringResource(R.string.word_duel_your_guess_5_letters)) },
                             singleLine = true,
+                            colors = tokenTextFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        Button(
+                        DuoButton(
+                            text = "Submit guess",
                             onClick = { submitWordleGuess() },
                             enabled = guess.isNotBlank(),
                             modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Submit guess")
-                        }
+                        )
                     } else {
                         Text(
                             text = if (onlineISolvedCurrent) {
@@ -459,52 +534,65 @@ fun WordDuelScreen(
                                 "Out of tries for round ${roundIndex + 1}. Waiting for your partner to finish the round."
                             },
                             style = MaterialTheme.typography.bodyMedium,
+                            color = colors.bodyText,
                         )
                     }
                     if (message.isNotBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
-                        Text(text = message, style = MaterialTheme.typography.bodyMedium)
+                        Text(text = message, style = MaterialTheme.typography.bodyMedium, color = colors.bodyText)
                     }
                 }
             }
         } else {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
+            DuoFilterChip(
                 selected = subMode == WordSubMode.WORDLE,
                 onClick = { subMode = WordSubMode.WORDLE },
-                label = { Text("Wordle") },
+                label = "Wordle",
             )
-            FilterChip(
+            DuoFilterChip(
                 selected = subMode == WordSubMode.SCRAMBLE,
                 onClick = { subMode = WordSubMode.SCRAMBLE },
-                label = { Text("Scramble") },
+                label = "Scramble",
             )
         }
         Spacer(modifier = Modifier.height(16.dp))
         if (subMode == WordSubMode.WORDLE) {
-            guesses.forEach { past ->
+            PaperBoardCard {
+                Text(stringResource(R.string.word_duel_your_guesses),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                guesses.forEach { past ->
                 val feedback = engine.feedback(past, answer)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     past.uppercase().forEachIndexed { i, ch ->
                         val result = feedback.getOrNull(i)
-                        Text(
-                            text = ch.toString(),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = when (result) {
-                                LetterResult.CORRECT -> MaterialTheme.colorScheme.primary
-                                LetterResult.PRESENT -> MaterialTheme.colorScheme.secondary
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                        WordTile(
+                            letter = ch,
+                            result = result ?: LetterResult.ABSENT,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
             }
-            Text(text = "Attempts used: $attempts / 6", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = "Attempts used: $attempts / 6",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.bodyText,
+                )
+            }
         } else {
-            Text(text = "Unscramble:", style = MaterialTheme.typography.titleMedium)
-            Text(text = scrambled.uppercase(), style = MaterialTheme.typography.headlineLarge)
-            Text(text = "Attempts: $attempts", style = MaterialTheme.typography.bodyMedium)
+            PaperBoardCard {
+                Text(stringResource(R.string.word_duel_unscramble), style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                Text(text = scrambled.uppercase(), style = MaterialTheme.typography.headlineLarge, color = colors.ink)
+                Text(text = "Attempts: $attempts", style = MaterialTheme.typography.bodyMedium, color = colors.bodyText)
+            }
         }
         Spacer(modifier = Modifier.height(16.dp))
         if (!roundOver && !duelOver) {
@@ -513,40 +601,47 @@ fun WordDuelScreen(
                 onValueChange = { guess = it.filter { ch -> ch.isLetter() }.take(5).lowercase() },
                 label = { Text(if (subMode == WordSubMode.WORDLE) "Your guess (5 letters)" else "Your answer") },
                 singleLine = true,
+                colors = tokenTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !botThinking && (guesserIsOne || effectiveMode != GameMode.BOT),
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Button(
+            DuoButton(
+                text = "Submit guess",
                 onClick = { if (subMode == WordSubMode.WORDLE) submitWordleGuess() else submitScrambleGuess() },
                 enabled = guess.isNotBlank() && !botThinking && (guesserIsOne || effectiveMode != GameMode.BOT),
                 modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Submit guess")
-            }
+            )
         }
         if (message.isNotBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
-            Text(text = message, style = MaterialTheme.typography.bodyMedium)
+            Text(text = message, style = MaterialTheme.typography.bodyMedium, color = colors.bodyText)
         }
         if (roundOver && !duelOver) {
             Spacer(modifier = Modifier.height(12.dp))
-            OutlinedButton(onClick = { nextRound() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Next round")
-            }
+            DuoButton(
+                text = "Next round",
+                onClick = { nextRound() },
+                primary = false,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         }
         if (displayDuelOver) {
-            EndGameDialog(
-                title = when (displayWinner) {
-                    PlayerId.ONE -> "Player One wins"
-                    PlayerId.TWO -> if (effectiveMode == GameMode.BOT) "Bot wins" else "Player Two wins"
-                    null -> "Draw"
-                },
-                subtitle = "Points: Player One $displayScoreOne - $displayScoreTwo Player Two.",
-                onRematch = { reset() },
-                onHome = onExit,
-            )
+            // Phase 6: the game ends on the full-screen result, not a
+            // dialog. Fires once per finished game (LaunchedEffect
+            // keyed on Unit inside the game-over branch).
+            LaunchedEffect(Unit) {
+                // A rematch return restores the finished board:
+                // the result is already shown, so do not navigate again.
+                if (rematchRequested) return@LaunchedEffect
+                onGameOver(
+                    displayWinner,
+                    displayScoreOne,
+                    displayScoreTwo,
+                    "Points: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo.",
+                )
+            }
         }
     }
 }

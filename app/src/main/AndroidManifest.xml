@@ -7,6 +7,9 @@
     <application
         android:name=".DuoPlayApplication"
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="DuoPlay"
         android:supportsRtl="true"
@@ -14,6 +17,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.DuoPlay">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -26,9 +30,5 @@
                 <data android:scheme="duoplay" android:host="join" />
             </intent-filter>
         </activity>
-        <!-- AdMob test application ID. Replace with the real ID before release. -->
-        <meta-data
-            android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-3940256099942544~3347511713" />
     </application>
 </manifest>

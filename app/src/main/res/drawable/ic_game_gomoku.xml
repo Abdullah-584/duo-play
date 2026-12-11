@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DuoPlay Phase 6 icon. Original vector art: 24x24 grid, 2.2 stroke, round caps/joins. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M7,1.5 H17 A5.5,5.5 0 0,1 22.5,7 V17 A5.5,5.5 0 0,1 17,22.5 H7 A5.5,5.5 0 0,1 1.5,17 V7 A5.5,5.5 0 0,1 7,1.5 Z"
+        android:fillColor="@color/duoplay_teal_tint" />
+    <path
+        android:pathData="M6.5,6.5 V19.5 M9.75,6.5 V19.5 M13,6.5 V19.5 M16.25,6.5 V19.5 M19.5,6.5 V19.5 M6.5,6.5 H19.5 M6.5,9.75 H19.5 M6.5,13 H19.5 M6.5,16.25 H19.5 M6.5,19.5 H19.5"
+        android:strokeColor="@color/duoplay_plum"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M8,13 a1.5,1.5 0 1,0 -3,0 a1.5,1.5 0 1,0 3,0"
+        android:fillColor="@color/duoplay_coral" />
+    <path
+        android:pathData="M11.25,13 a1.5,1.5 0 1,0 -3,0 a1.5,1.5 0 1,0 3,0"
+        android:fillColor="@color/duoplay_coral" />
+    <path
+        android:pathData="M14.5,13 a1.5,1.5 0 1,0 -3,0 a1.5,1.5 0 1,0 3,0"
+        android:fillColor="@color/duoplay_coral" />
+    <path
+        android:pathData="M17.75,13 a1.5,1.5 0 1,0 -3,0 a1.5,1.5 0 1,0 3,0"
+        android:fillColor="@color/duoplay_coral" />
+    <path
+        android:pathData="M21,13 a1.5,1.5 0 1,0 -3,0 a1.5,1.5 0 1,0 3,0"
+        android:fillColor="@color/duoplay_teal" />
+</vector>

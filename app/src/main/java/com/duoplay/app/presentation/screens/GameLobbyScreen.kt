@@ -1,6 +1,8 @@
 package com.duoplay.app.presentation.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.duoplay.app.domain.model.BotDifficulty
@@ -46,7 +49,7 @@ fun GameLobbyScreen(
 ) {
     var mode by remember { mutableStateOf(GameMode.LOCAL) }
     var difficulty by remember { mutableStateOf(BotDifficulty.MEDIUM) }
-    var bestOf by remember { mutableStateOf(3) }
+    var bestOf by rememberSaveable { mutableStateOf(3) }
 
     Scaffold(
         topBar = {
@@ -54,7 +57,7 @@ fun GameLobbyScreen(
                 title = { Text(game.title) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
             )
@@ -76,26 +79,26 @@ fun GameLobbyScreen(
             )
             Spacer(modifier = Modifier.height(24.dp))
 
-            Text(text = "How do you want to play?", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.how_to_play), style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = mode == GameMode.LOCAL,
                     onClick = { mode = GameMode.LOCAL },
-                    label = { Text("Local") },
+                    label = { Text(stringResource(R.string.local)) },
                 )
                 if (game.supportsOnline) {
                     FilterChip(
                         selected = mode == GameMode.ONLINE,
                         onClick = { mode = GameMode.ONLINE },
-                        label = { Text("Online") },
+                        label = { Text(stringResource(R.string.online)) },
                     )
                 }
                 if (game.supportsBot) {
                     FilterChip(
                         selected = mode == GameMode.BOT,
                         onClick = { mode = GameMode.BOT },
-                        label = { Text("Bot") },
+                        label = { Text(stringResource(R.string.bot)) },
                     )
                 }
             }
@@ -110,7 +113,7 @@ fun GameLobbyScreen(
             )
             if (mode == GameMode.BOT) {
                 Spacer(modifier = Modifier.height(24.dp))
-                Text(text = "Bot difficulty", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.bot_difficulty), style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BotDifficulty.entries.forEach { level ->
@@ -124,7 +127,7 @@ fun GameLobbyScreen(
             }
             if (game in bestOfGames) {
                 Spacer(modifier = Modifier.height(24.dp))
-                Text(text = "Best of", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.best_of), style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(1, 3, 5, 7).forEach { value ->
@@ -141,7 +144,7 @@ fun GameLobbyScreen(
                 onClick = { onPlay(mode, difficulty, bestOf) },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Play")
+                Text(stringResource(R.string.play))
             }
         }
     }

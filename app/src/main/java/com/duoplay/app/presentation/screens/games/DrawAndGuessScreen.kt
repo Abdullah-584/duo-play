@@ -1,6 +1,10 @@
 package com.duoplay.app.presentation.screens.games
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,10 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -41,14 +43,27 @@ import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.PlayerId
+import com.duoplay.app.core.theme.DuoPlayColors
+import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.presentation.viewmodel.GameViewModel
+import com.duoplay.app.presentation.components.DuoButton
+import com.duoplay.app.presentation.components.DuoFilterChip
+import com.duoplay.app.presentation.components.PaperBoardCard
+import com.duoplay.app.presentation.components.rememberGatedHaptics
+import com.duoplay.app.presentation.components.tokenTextFieldColors
 import com.duoplay.app.presentation.viewmodel.OnlineConnectionState
 import kotlinx.coroutines.delay
 import java.util.UUID
 
 private data class DrawStroke(val color: Color, val width: Float, val path: Path)
 
-private val DRAW_COLORS = listOf(Color.Black, Color.Red, Color.Blue, Color.Green, Color(0xFFE3A82B))
+private fun drawPalette(colors: DuoPlayColors): List<Color> = listOf(
+    colors.ink,
+    colors.playerOne,
+    colors.playerTwo,
+    colors.reward,
+    Color(0xFF4A90E2),
+)
 
 /**
  * Draw and Guess: the drawer picks a word and draws it on the canvas while
@@ -76,33 +91,53 @@ fun DrawAndGuessScreen(
     mode: GameMode,
     onExit: () -> Unit,
     viewModel: GameViewModel = hiltViewModel(),
+    /**
+     * Called once when the game ends, with the winner (null for a
+     * draw), the two scores and the detail line for the full-screen
+     * result (Phase 6: the old EndGameDialog is gone). Defaults to a
+     * no-op so previews and tests can omit it.
+     */
+    onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    // Phase 5: settings-gated haptics — off means no vibration anywhere.
+    val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
+    val recordError by viewModel.recordError.collectAsState()
+    val nameOne by viewModel.playerOneName.collectAsState()
+    val nameTwo by viewModel.playerTwoName.collectAsState()
     val engine = remember { DrawAndGuessEngine() }
     var effectiveMode by remember { mutableStateOf(mode) }
-    var word by remember { mutableStateOf(engine.randomWord()) }
+    var word by rememberSaveable { mutableStateOf(engine.randomWord()) }
     var strokes by remember { mutableStateOf<List<DrawStroke>>(emptyList()) }
     var currentStroke by remember { mutableStateOf<DrawStroke?>(null) }
     var brushColor by remember { mutableStateOf(Color.Black) }
-    var brushSize by remember { mutableStateOf(8f) }
-    var guess by remember { mutableStateOf("") }
-    var timeLeft by remember { mutableStateOf(60) }
-    var round by remember { mutableStateOf(1) }
-    var scoreOne by remember { mutableStateOf(0) }
-    var scoreTwo by remember { mutableStateOf(0) }
-    var message by remember { mutableStateOf("") }
-    var roundOver by remember { mutableStateOf(false) }
-    var timerRunning by remember { mutableStateOf(true) }
+    var brushSize by rememberSaveable { mutableStateOf(8f) }
+    var guess by rememberSaveable { mutableStateOf("") }
+    var timeLeft by rememberSaveable { mutableStateOf(60) }
+    var round by rememberSaveable { mutableStateOf(1) }
+    var scoreOne by rememberSaveable { mutableStateOf(0) }
+    var scoreTwo by rememberSaveable { mutableStateOf(0) }
+    var message by rememberSaveable { mutableStateOf("") }
+    var roundOver by rememberSaveable { mutableStateOf(false) }
+    var timerRunning by rememberSaveable { mutableStateOf(true) }
 
     // Live online play: replay the whole ordered move list from a
     // fresh state on every change (see the engine foldOnlineMoves).
     val onlineMoves by viewModel.onlineMoves.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
     val onlineConnection by viewModel.onlineConnection.collectAsState()
-    var onlineMatchId by remember { mutableStateOf(UUID.randomUUID().toString()) }
+    // Phase 6: whether the result screen asked for a rematch
+    // (see GameViewModel.rematchRequested). Read at composition
+    // time, so the record effect, the restart effect and the
+    // result navigation below all agree about a rematch return.
+    val rematchRequested by viewModel.rematchRequested.collectAsState()
+    // The SERVER match id (same on both phones), from the ViewModel —
+    // never a client-generated id. The host builds the setup envelope
+    // from it, so both devices share one match seed.
+    val onlineMatchId by viewModel.onlineMatchId.collectAsState()
     var onlineState by remember { mutableStateOf(engine.foldOnlineMoves(emptyList(), null)) }
-    var onlineSetupSent by remember { mutableStateOf(false) }
-    var onlineTimeLeft by remember { mutableStateOf(60) }
+    var onlineSetupSent by rememberSaveable { mutableStateOf(false) }
+    var onlineTimeLeft by rememberSaveable { mutableStateOf(60) }
     var onlineCurrentPoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     // Rounds this device's own 60-second timer has ended with no
     // correct guess. Timers run locally from each round setup's arrival,
@@ -110,8 +145,10 @@ fun DrawAndGuessScreen(
     // setup arriving re-syncs both devices.
     var timedOutRounds by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
+    // The record is only a template (pair + game): its id is ignored
+    // — the server returns the real match id (see GameViewModel).
     fun onlineRecord(): MatchRecord = MatchRecord(
-        id = onlineMatchId,
+        id = UUID.randomUUID().toString(),
         pairId = "local",
         gameType = GameType.DRAW_AND_GUESS,
         winnerId = null,
@@ -149,13 +186,14 @@ fun DrawAndGuessScreen(
 
     // The host sends the match setup envelope (sequence 0) once the
     // match exists.
-    LaunchedEffect(onlineMoves, onlineSlot, onlineConnection) {
+    LaunchedEffect(onlineMoves, onlineSlot, onlineConnection, onlineMatchId) {
+        val matchId = onlineMatchId ?: return@LaunchedEffect
         if (effectiveMode == GameMode.ONLINE && !onlineSetupSent &&
             onlineConnection != OnlineConnectionState.OFFLINE &&
             onlineSlot == PlayerId.ONE && onlineMatchSeed == null
         ) {
             viewModel.sendOnlineMove(
-                OnlineSetup.buildSetupJsonForMatch(onlineMatchId),
+                OnlineSetup.buildSetupJsonForMatch(matchId),
                 viewModel.nextOnlineSequence(),
                 PlayerId.ONE,
             )
@@ -222,8 +260,8 @@ fun DrawAndGuessScreen(
     val displayScoreOne = if (effectiveMode == GameMode.ONLINE) onlineState.scoreOne else scoreOne
     val displayScoreTwo = if (effectiveMode == GameMode.ONLINE) onlineState.scoreTwo else scoreTwo
     val drawerIsOne = round % 2 == 1
-    val drawerName = if (drawerIsOne) "Player One" else "Player Two"
-    val guesserName = if (drawerIsOne) "Player Two" else "Player One"
+    val drawerName = if (drawerIsOne) "$nameOne" else "$nameTwo"
+    val guesserName = if (drawerIsOne) "$nameTwo" else "$nameOne"
 
     LaunchedEffect(gameOver) {
         if (gameOver) {
@@ -257,7 +295,6 @@ fun DrawAndGuessScreen(
 
     fun reset() {
         if (effectiveMode == GameMode.ONLINE) {
-            onlineMatchId = UUID.randomUUID().toString()
             onlineSetupSent = false
             onlineTimeLeft = 60
             onlineCurrentPoints = emptyList()
@@ -277,6 +314,7 @@ fun DrawAndGuessScreen(
     }
 
     fun submitGuess() {
+        haptics.tap()
         if (roundOver || gameOver) return
         if (engine.isCorrectGuess(guess, word)) {
             val points = engine.scoreFor(timeLeft)
@@ -290,6 +328,7 @@ fun DrawAndGuessScreen(
     }
 
     fun submitGuessOnline() {
+        haptics.tap()
         val current = onlineCurrentRound ?: return
         if (onlineGameOver) return
         if (guess.isBlank()) return
@@ -302,9 +341,21 @@ fun DrawAndGuessScreen(
         guess = ""
     }
 
+    // Phase 6: returning from the full-screen result via Rematch
+    // restarts the game (the old EndGameDialog's Rematch did this
+    // inline). This runs before the scaffold content below, so the
+    // finished board is reset before the result navigation could
+    // re-fire on return.
+    LaunchedEffect(rematchRequested) {
+        if (rematchRequested) {
+            viewModel.clearRematchRequest()
+            reset()
+        }
+    }
+
     val turnText = when {
         effectiveMode == GameMode.ONLINE && onlineMatchSeed == null ->
-            "Waiting for Player One to start the game"
+            "Waiting for $nameOne to start the game"
         effectiveMode == GameMode.ONLINE && gameOver -> "Game finished"
         effectiveMode == GameMode.ONLINE -> {
             val current = onlineCurrentRound
@@ -326,6 +377,9 @@ fun DrawAndGuessScreen(
     }
 
     GameScreenScaffold(
+        recordError = recordError,
+        onRetryRecord = { viewModel.retryRecordMatch() },
+        onDismissRecordError = { viewModel.clearRecordError() },
         title = "Draw and Guess",
         scoreOne = displayScoreOne,
         scoreTwo = displayScoreTwo,
@@ -333,17 +387,24 @@ fun DrawAndGuessScreen(
         mode = effectiveMode,
         onlineConfigured = onlineConfigured,
         isPartnerTurn = false,
+        playerOneName = nameOne,
+        playerTwoName = nameTwo,
+        onlineError = onlineConnection == OnlineConnectionState.ERROR,
         onPlayLocalInstead = { effectiveMode = GameMode.LOCAL },
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        // The canvas needs vertical drag gestures: a scrolling parent
+        // would steal them. This screen's content fits without scroll.
+        contentScrollable = false,
     ) {
+        val colors = DuoPlayThemeTokens.colors
         if (effectiveMode == GameMode.ONLINE) {
             val current = onlineCurrentRound
             if (onlineMatchSeed == null) {
-                Text(
-                    text = "Waiting for the host to start the game.",
+                Text(stringResource(R.string.draw_guess_waiting_for_the_host_to_start_the_game),
                     style = MaterialTheme.typography.bodyMedium,
+                    color = colors.bodyText,
                 )
             } else if (current != null) {
                 val drawer = engine.drawerForRound(current)
@@ -354,27 +415,26 @@ fun DrawAndGuessScreen(
                     Text(
                         text = "Word to draw: ${roundState?.word ?: engine.wordForRound(onlineMatchSeed, current)}",
                         style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
                     )
-                    Text(
-                        text = "Only you should look at the word.",
+                    Text(stringResource(R.string.draw_guess_only_you_should_look_at_the_word),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.bodyText,
                     )
                 } else {
-                    Text(
-                        text = "Guess the word your partner is drawing.",
+                    Text(stringResource(R.string.draw_guess_guess_the_word_your_partner_is_drawing),
                         style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
                     )
-                    Text(
-                        text = "The word is hidden from you until you guess it.",
+                    Text(stringResource(R.string.draw_guess_the_word_is_hidden_from_you_until_you_gu),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.bodyText,
                     )
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 if (iAmDrawer) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DRAW_COLORS.forEach { color ->
+                        drawPalette(colors).forEach { color ->
                             androidx.compose.foundation.layout.Box(
                                 modifier = Modifier
                                     .size(40.dp)
@@ -383,7 +443,7 @@ fun DrawAndGuessScreen(
                                         if (brushColor == color) {
                                             Modifier.border(
                                                 3.dp,
-                                                MaterialTheme.colorScheme.primary,
+                                                colors.playerOneText,
                                                 androidx.compose.foundation.shape.CircleShape,
                                             )
                                         } else Modifier,
@@ -395,22 +455,22 @@ fun DrawAndGuessScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(4f to "Thin", 8f to "Medium", 14f to "Thick").forEach { (size, label) ->
-                            FilterChip(
+                            DuoFilterChip(
                                 selected = brushSize == size,
                                 onClick = { brushSize = size },
-                                label = { Text(label) },
+                                label = label,
                             )
                         }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                 }
                 val onlineStrokes = roundState?.strokes.orEmpty()
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1.4f)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .pointerInput(brushColor, brushSize, iAmDrawer, current) {
+                PaperBoardCard {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1.6f)
+                            .pointerInput(brushColor, brushSize, iAmDrawer, current) {
                             if (!iAmDrawer) return@pointerInput
                             val canvasSize = size
                             detectDragGestures(
@@ -471,44 +531,48 @@ fun DrawAndGuessScreen(
                             ),
                         )
                     }
+                    }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 if (roundState != null && roundState.solvedBy == null && !iAmDrawer && !gameOver) {
                     OutlinedTextField(
                         value = guess,
                         onValueChange = { guess = it },
-                        label = { Text("Type your guess") },
+                        label = { Text(stringResource(R.string.draw_guess_type_your_guess)) },
                         singleLine = true,
+                        colors = tokenTextFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Button(
+                    DuoButton(
+                        text = "Guess",
                         onClick = { submitGuessOnline() },
                         enabled = guess.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Guess")
-                    }
+                    )
                 }
                 if (roundState != null && roundState.guesses.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "Guesses: ${roundState.guesses.joinToString(", ")}",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = colors.bodyText,
                     )
                 }
                 if (roundState?.solvedBy != null) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    val solver = if (roundState.solvedBy == PlayerId.ONE) "Player One" else "Player Two"
+                    val solver = if (roundState.solvedBy == PlayerId.ONE) "$nameOne" else "$nameTwo"
                     Text(
                         text = "Correct! $solver guessed \"${roundState.word}\" and scored ${roundState.points} points.",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = colors.playerTwoText,
                     )
                 } else if (current in timedOutRounds) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "Time up. The word was ${roundState?.word ?: ""}.",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = colors.bodyText,
                     )
                 }
             }
@@ -516,15 +580,15 @@ fun DrawAndGuessScreen(
             Text(
                 text = "Word to draw: $word",
                 style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
             )
-            Text(
-                text = "Only the drawer should look at the word.",
+            Text(stringResource(R.string.draw_guess_only_the_drawer_should_look_at_the_word),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.bodyText,
             )
             Spacer(modifier = Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DRAW_COLORS.forEach { color ->
+                drawPalette(colors).forEach { color ->
                     androidx.compose.foundation.layout.Box(
                         modifier = Modifier
                             .size(40.dp)
@@ -533,7 +597,7 @@ fun DrawAndGuessScreen(
                                 if (brushColor == color) {
                                     Modifier.border(
                                         3.dp,
-                                        MaterialTheme.colorScheme.primary,
+                                        colors.playerOneText,
                                         androidx.compose.foundation.shape.CircleShape,
                                     )
                                 } else Modifier,
@@ -543,25 +607,32 @@ fun DrawAndGuessScreen(
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Brush sizes + Clear do not fit a narrow row at large
+            // font scale, so the row scrolls horizontally.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
                 listOf(4f to "Thin", 8f to "Medium", 14f to "Thick").forEach { (size, label) ->
-                    FilterChip(
+                    DuoFilterChip(
                         selected = brushSize == size,
                         onClick = { brushSize = size },
-                        label = { Text(label) },
+                        label = label,
                     )
                 }
-                OutlinedButton(onClick = { strokes = emptyList(); currentStroke = null }) {
-                    Text("Clear")
-                }
+                DuoButton(
+                    text = "Clear",
+                    onClick = { strokes = emptyList(); currentStroke = null },
+                    primary = false,
+                )
             }
             Spacer(modifier = Modifier.height(12.dp))
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.4f)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .pointerInput(brushColor, brushSize) {
+            PaperBoardCard {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1.6f)
+                        .pointerInput(brushColor, brushSize) {
                         detectDragGestures(
                             onDragStart = { offset ->
                                 currentStroke = DrawStroke(brushColor, brushSize, Path().apply { moveTo(offset.x, offset.y) })
@@ -577,12 +648,13 @@ fun DrawAndGuessScreen(
                             },
                         )
                     },
-            ) {
-                strokes.forEach { stroke ->
-                    drawPath(stroke.path, stroke.color, style = Stroke(width = stroke.width, cap = StrokeCap.Round))
-                }
-                currentStroke?.let { stroke ->
-                    drawPath(stroke.path, stroke.color, style = Stroke(width = stroke.width, cap = StrokeCap.Round))
+                ) {
+                    strokes.forEach { stroke ->
+                        drawPath(stroke.path, stroke.color, style = Stroke(width = stroke.width, cap = StrokeCap.Round))
+                    }
+                    currentStroke?.let { stroke ->
+                        drawPath(stroke.path, stroke.color, style = Stroke(width = stroke.width, cap = StrokeCap.Round))
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -592,39 +664,41 @@ fun DrawAndGuessScreen(
                     onValueChange = { guess = it },
                     label = { Text("$guesserName: type your guess") },
                     singleLine = true,
+                    colors = tokenTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                Button(
+                DuoButton(
+                    text = "Guess",
                     onClick = { submitGuess() },
                     enabled = guess.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Guess")
-                }
+                )
             }
             if (message.isNotBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(text = message, style = MaterialTheme.typography.bodyMedium)
+                Text(text = message, style = MaterialTheme.typography.bodyMedium, color = colors.bodyText)
             }
             if (roundOver && !gameOver) {
                 Spacer(modifier = Modifier.height(12.dp))
-                Button(onClick = { nextRound() }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Next round")
-                }
+                DuoButton(text = "Next round", onClick = { nextRound() }, modifier = Modifier.fillMaxWidth())
             }
         }
         if (gameOver) {
-            EndGameDialog(
-                title = when (winner) {
-                    PlayerId.ONE -> "Player One wins"
-                    PlayerId.TWO -> "Player Two wins"
-                    null -> "Draw"
-                },
-                subtitle = "Points: Player One $displayScoreOne - $displayScoreTwo Player Two.",
-                onRematch = { reset() },
-                onHome = onExit,
-            )
+            // Phase 6: the game ends on the full-screen result, not a
+            // dialog. Fires once per finished game (LaunchedEffect
+            // keyed on Unit inside the game-over branch).
+            LaunchedEffect(Unit) {
+                // A rematch return restores the finished board:
+                // the result is already shown, so do not navigate again.
+                if (rematchRequested) return@LaunchedEffect
+                onGameOver(
+                    winner,
+                    displayScoreOne,
+                    displayScoreTwo,
+                    "Points: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo.",
+                )
+            }
         }
     }
 }

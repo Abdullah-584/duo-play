@@ -6,7 +6,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Button
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -16,9 +17,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.duoplay.app.core.util.GameBoardSnapshot
 import com.duoplay.app.domain.engine.HangmanEngine
 import com.duoplay.app.domain.engine.HangmanGuess
 import com.duoplay.app.domain.engine.HangmanSetup
@@ -26,7 +33,15 @@ import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.PlayerId
+import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.presentation.viewmodel.GameViewModel
+import com.duoplay.app.presentation.components.DuoButton
+import com.duoplay.app.presentation.components.LetterKeyButton
+import com.duoplay.app.presentation.components.LetterKeyState
+import com.duoplay.app.presentation.components.PaperBoardCard
+import com.duoplay.app.presentation.components.PlayerSide
+import com.duoplay.app.presentation.components.rememberGatedHaptics
+import com.duoplay.app.presentation.viewmodel.OnlineConnectionState
 import java.util.UUID
 
 /**
@@ -39,18 +54,44 @@ fun HangmanScreen(
     mode: GameMode,
     onExit: () -> Unit,
     viewModel: GameViewModel = hiltViewModel(),
+    /**
+     * Called once when the game ends, with the winner (null for a
+     * draw), the two scores and the detail line for the full-screen
+     * result (Phase 6: the old EndGameDialog is gone). Defaults to a
+     * no-op so previews and tests can omit it.
+     */
+    onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    // Phase 5: settings-gated haptics — off means no vibration anywhere.
+    val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val session = viewModel.session
     val engine = remember { HangmanEngine() }
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
+    val recordError by viewModel.recordError.collectAsState()
+    val nameOne by viewModel.playerOneName.collectAsState()
+    val nameTwo by viewModel.playerTwoName.collectAsState()
+    val onlineConnection by viewModel.onlineConnection.collectAsState()
+    // Phase 6: whether the result screen asked for a rematch
+    // (see GameViewModel.rematchRequested). Read at composition
+    // time, so the record effect, the restart effect and the
+    // result navigation below all agree about a rematch return.
+    val rematchRequested by viewModel.rematchRequested.collectAsState()
     var effectiveMode by remember { mutableStateOf(mode) }
-    var state by remember { mutableStateOf(engine.newGame(random = kotlin.random.Random.Default)) }
-    var round by remember { mutableStateOf(1) }
-    var scoreOne by remember { mutableStateOf(0) }
-    var scoreTwo by remember { mutableStateOf(0) }
-    var roundOver by remember { mutableStateOf(false) }
+    // Board survives rotation and process death (Phase 4 item 9):
+    // the board encodes to one String that rememberSaveable persists.
+    // A corrupt snapshot restarts the game instead of crashing.
+    var state by rememberSaveable(
+        stateSaver = Saver(
+            save = { GameBoardSnapshot.encodeHangman(it.value) },
+            restore = { mutableStateOf(GameBoardSnapshot.decodeHangman(it) ?: engine.newGame(random = kotlin.random.Random.Default)) },
+        ),
+    ) { mutableStateOf(engine.newGame(random = kotlin.random.Random.Default)) }
+    var round by rememberSaveable { mutableStateOf(1) }
+    var scoreOne by rememberSaveable { mutableStateOf(0) }
+    var scoreTwo by rememberSaveable { mutableStateOf(0) }
+    var roundOver by rememberSaveable { mutableStateOf(false) }
     var roundWinner by remember { mutableStateOf<PlayerId?>(null) }
-    var message by remember { mutableStateOf("") }
+    var message by rememberSaveable { mutableStateOf("") }
 
     val duelOver = round > 5
     val winner: PlayerId? = when {
@@ -161,45 +202,6 @@ fun HangmanScreen(
         )
     }
 
-    // Declared before the bot effect below, which calls it.
-    fun guessLetter(letter: Char) {
-        if (effectiveMode == GameMode.ONLINE) {
-            val roundIndex = onlineCurrentRound ?: return
-            val currentState = onlineCurrentState ?: return
-            if (onlineCurrentRoundOver || onlineDuelOver) return
-            val roundGuesser = engine.guesserForRound(roundIndex)
-            if (onlineConfigured && onlineSlot != roundGuesser) return
-            if (letter.lowercaseChar() in currentState.guessed) return
-            viewModel.sendOnlineMove(
-                engine.moveToJson(HangmanGuess(roundGuesser, roundIndex, letter)),
-                viewModel.nextOnlineSequence(),
-                roundGuesser,
-            )
-            return
-        }
-        if (roundOver || duelOver) return
-        if (letter in state.guessed) {
-            message = "Already guessed $letter."
-            return
-        }
-        val before = state.wrongGuesses
-        state = engine.guess(state, letter)
-        val correct = state.wrongGuesses == before
-        if (engine.isWon(state)) {
-            roundWinner = guesser
-            if (guesser == PlayerId.ONE) scoreOne++ else scoreTwo++
-            message = "Word solved. The word was ${state.word}."
-            roundOver = true
-        } else if (engine.isLost(state)) {
-            roundWinner = guesser.other()
-            if (guesser.other() == PlayerId.ONE) scoreOne++ else scoreTwo++
-            message = "Out of guesses. The word was ${state.word}."
-            roundOver = true
-        } else {
-            message = if (correct) "$letter is in the word." else "$letter is not in the word."
-        }
-    }
-
     // Bot guesses on its rounds. State is a key so the bot keeps guessing
     // after each of its letters until the round ends.
     LaunchedEffect(guesser, round, effectiveMode, state) {
@@ -242,6 +244,45 @@ fun HangmanScreen(
         viewModel.resetRecorded()
     }
 
+    fun guessLetter(letter: Char) {
+        haptics.tap()
+        if (effectiveMode == GameMode.ONLINE) {
+            val roundIndex = onlineCurrentRound ?: return
+            val currentState = onlineCurrentState ?: return
+            if (onlineCurrentRoundOver || onlineDuelOver) return
+            val roundGuesser = engine.guesserForRound(roundIndex)
+            if (onlineConfigured && onlineSlot != roundGuesser) return
+            if (letter.lowercaseChar() in currentState.guessed) return
+            viewModel.sendOnlineMove(
+                engine.moveToJson(HangmanGuess(roundGuesser, roundIndex, letter)),
+                viewModel.nextOnlineSequence(),
+                roundGuesser,
+            )
+            return
+        }
+        if (roundOver || duelOver) return
+        if (letter in state.guessed) {
+            message = "Already guessed $letter."
+            return
+        }
+        val before = state.wrongGuesses
+        state = engine.guess(state, letter)
+        val correct = state.wrongGuesses == before
+        if (engine.isWon(state)) {
+            roundWinner = guesser
+            if (guesser == PlayerId.ONE) scoreOne++ else scoreTwo++
+            message = "Word solved. The word was ${state.word}."
+            roundOver = true
+        } else if (engine.isLost(state)) {
+            roundWinner = guesser.other()
+            if (guesser.other() == PlayerId.ONE) scoreOne++ else scoreTwo++
+            message = "Out of guesses. The word was ${state.word}."
+            roundOver = true
+        } else {
+            message = if (correct) "$letter is in the word." else "$letter is not in the word."
+        }
+    }
+
     val displayScoreOne = if (effectiveMode == GameMode.ONLINE) onlineScoreOne else scoreOne
     val displayScoreTwo = if (effectiveMode == GameMode.ONLINE) onlineScoreTwo else scoreTwo
     val displayDuelOver = if (effectiveMode == GameMode.ONLINE) onlineDuelOver else duelOver
@@ -266,35 +307,72 @@ fun HangmanScreen(
         else -> ""
     }
 
+    // Phase 6: returning from the full-screen result via Rematch
+    // restarts the game (the old EndGameDialog's Rematch did this
+    // inline). This runs before the scaffold content below, so the
+    // finished board is reset before the result navigation could
+    // re-fire on return.
+    LaunchedEffect(rematchRequested) {
+        if (rematchRequested) {
+            viewModel.clearRematchRequest()
+            reset()
+        }
+    }
+
     val turnText = when {
         effectiveMode == GameMode.ONLINE && onlineDuelOver -> "Duel finished"
         effectiveMode == GameMode.ONLINE && onlineCurrentState == null ->
             "Round $displayRound of 5. Waiting for your partner to pick a word."
         effectiveMode == GameMode.ONLINE && onlineCurrentState != null ->
-            "Round $displayRound of 5. ${if (onlineGuesser == PlayerId.ONE) "Player One" else "Player Two"} guesses a letter. " +
+            "Round $displayRound of 5. ${if (onlineGuesser == PlayerId.ONE) nameOne else nameTwo} guesses a letter. " +
                 "Wrong: ${onlineCurrentState.wrongGuesses}/${onlineCurrentState.maxWrong}"
         duelOver -> "Duel finished"
         roundOver -> "Round $round done."
-        else -> "Round $round of 5. ${if (guesser == PlayerId.ONE) "Player One" else "Player Two"} guesses a letter. Wrong: ${state.wrongGuesses}/${state.maxWrong}"
+        else -> "Round $round of 5. ${if (guesser == PlayerId.ONE) nameOne else nameTwo} guesses a letter. Wrong: ${state.wrongGuesses}/${state.maxWrong}"
     }
 
     GameScreenScaffold(
+        recordError = recordError,
+        onRetryRecord = { viewModel.retryRecordMatch() },
+        onDismissRecordError = { viewModel.clearRecordError() },
         title = "Hangman Duel",
         scoreOne = displayScoreOne,
         scoreTwo = displayScoreTwo,
         turnText = turnText,
+        // Local play alternates the guesser by round, so the TurnPill
+        // names whose letters are awaited. Online roles are per-device,
+        // so the plain turn line covers those.
+        turnPlayer = if (displayDuelOver || roundOver || effectiveMode == GameMode.ONLINE) {
+            null
+        } else if (guesser == PlayerId.ONE) {
+            PlayerSide.ONE
+        } else {
+            PlayerSide.TWO
+        },
+        turnPlayerName = if (guesser == PlayerId.ONE) {
+            nameOne
+        } else if (effectiveMode == GameMode.BOT) {
+            "Bot"
+        } else {
+            nameTwo
+        },
         mode = effectiveMode,
         onlineConfigured = onlineConfigured,
         isPartnerTurn = onlineWaitingForPartner,
+        playerOneName = nameOne,
+        playerTwoName = nameTwo,
+        onlineError = onlineConnection == OnlineConnectionState.ERROR,
         onPlayLocalInstead = { effectiveMode = GameMode.LOCAL },
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
     ) {
+        val colors = DuoPlayThemeTokens.colors
         if (effectiveMode == GameMode.ONLINE && onlineDuelOver) {
             Text(
-                text = "Duel finished. Rounds: Player One $onlineScoreOne - $onlineScoreTwo Player Two.",
+                text = "Duel finished. Rounds: $nameOne $onlineScoreOne - $onlineScoreTwo $nameTwo.",
                 style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
             )
         } else if (effectiveMode == GameMode.ONLINE && onlineCurrentState == null) {
             Text(
@@ -304,41 +382,91 @@ fun HangmanScreen(
                     "Round $displayRound of 5. Pick a secret word for your partner to guess."
                 },
                 style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
             )
             Spacer(modifier = Modifier.height(16.dp))
-            Button(
+            DuoButton(
+                text = "Pick a secret word",
                 onClick = { pickOnlineWord() },
                 enabled = !onlineConfigured || onlineSlot == onlineSetter,
                 modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Pick a secret word")
-            }
+            )
         } else {
-            Text(
-                text = if (effectiveMode == GameMode.ONLINE) {
-                    onlineCurrentState?.let { engine.maskedWord(it) }.orEmpty()
-                } else {
-                    engine.maskedWord(state)
-                },
-                style = MaterialTheme.typography.headlineLarge,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = if (effectiveMode == GameMode.ONLINE) {
-                    "Wrong guesses: ${onlineCurrentState?.wrongGuesses ?: 0} of ${onlineCurrentState?.maxWrong ?: 6}"
-                } else {
-                    "Wrong guesses: ${state.wrongGuesses} of ${state.maxWrong}"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Text(
-                text = if (effectiveMode == GameMode.ONLINE) {
-                    "Guessed: ${onlineCurrentState?.guessed?.sorted()?.joinToString(" ").orEmpty()}"
-                } else {
-                    "Guessed: ${state.guessed.sorted().joinToString(" ")}"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            // Paper board card: the gallows is drawn from the wrong
+            // guesses (one part per wrong guess), the masked word sits
+            // under it, and the guessed letters are listed below.
+            val wrong = if (effectiveMode == GameMode.ONLINE) {
+                onlineCurrentState?.wrongGuesses ?: 0
+            } else {
+                state.wrongGuesses
+            }
+            val maxWrong = if (effectiveMode == GameMode.ONLINE) {
+                onlineCurrentState?.maxWrong ?: 6
+            } else {
+                state.maxWrong
+            }
+            PaperBoardCard {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(2.2f),
+                ) {
+                    val stroke = size.width * 0.018f
+                    val ink = colors.ink
+                    fun line(x1: Float, y1: Float, x2: Float, y2: Float) {
+                        drawLine(
+                            ink,
+                            Offset(x1 * size.width, y1 * size.height),
+                            Offset(x2 * size.width, y2 * size.height),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    // The frame is always drawn; the figure grows with
+                    // each wrong guess (head, body, two arms, two legs).
+                    line(0.12f, 0.92f, 0.48f, 0.92f)
+                    line(0.28f, 0.92f, 0.28f, 0.08f)
+                    line(0.28f, 0.08f, 0.66f, 0.08f)
+                    line(0.66f, 0.08f, 0.66f, 0.22f)
+                    if (wrong >= 1) {
+                        drawCircle(
+                            ink,
+                            radius = size.height * 0.11f,
+                            center = Offset(0.66f * size.width, 0.33f * size.height),
+                            style = Stroke(width = stroke),
+                        )
+                    }
+                    if (wrong >= 2) line(0.66f, 0.44f, 0.66f, 0.66f)
+                    if (wrong >= 3) line(0.66f, 0.50f, 0.54f, 0.60f)
+                    if (wrong >= 4) line(0.66f, 0.50f, 0.78f, 0.60f)
+                    if (wrong >= 5) line(0.66f, 0.66f, 0.54f, 0.82f)
+                    if (wrong >= 6) line(0.66f, 0.66f, 0.78f, 0.82f)
+                }
+                Text(
+                    text = if (effectiveMode == GameMode.ONLINE) {
+                        onlineCurrentState?.let { engine.maskedWord(it) }.orEmpty()
+                    } else {
+                        engine.maskedWord(state)
+                    },
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = colors.ink,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Wrong guesses: $wrong of $maxWrong",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (wrong >= maxWrong) colors.playerOneText else colors.bodyText,
+                )
+                Text(
+                    text = if (effectiveMode == GameMode.ONLINE) {
+                        "Guessed: ${onlineCurrentState?.guessed?.sorted()?.joinToString(" ").orEmpty()}"
+                    } else {
+                        "Guessed: ${state.guessed.sorted().joinToString(" ")}"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.bodyText,
+                )
+            }
         }
         Spacer(modifier = Modifier.height(16.dp))
         val alphabet = ('A'..'Z').toList()
@@ -349,7 +477,26 @@ fun HangmanScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     row.forEach { letter ->
-                        Button(
+                        // Used keys are tinted by result (teal = in the
+                        // word, coral = not in the word) with the letter
+                        // still legible; unused keys are plain paper.
+                        val word = if (effectiveMode == GameMode.ONLINE) {
+                            onlineCurrentState?.word.orEmpty()
+                        } else {
+                            state.word
+                        }
+                        val guessedSet = if (effectiveMode == GameMode.ONLINE) {
+                            onlineCurrentState?.guessed ?: emptySet()
+                        } else {
+                            state.guessed
+                        }
+                        val keyState = when {
+                            letter.lowercaseChar() !in guessedSet -> LetterKeyState.Unused
+                            letter.lowercaseChar() in word -> LetterKeyState.Correct
+                            else -> LetterKeyState.Wrong
+                        }
+                        LetterKeyButton(
+                            letter = letter,
                             onClick = { guessLetter(letter) },
                             enabled = if (effectiveMode == GameMode.ONLINE) {
                                 onlineCurrentState != null && !displayRoundOver && !displayDuelOver &&
@@ -359,38 +506,39 @@ fun HangmanScreen(
                                 !roundOver && !duelOver && letter.lowercaseChar() !in state.guessed &&
                                     !(effectiveMode == GameMode.BOT && guesser == PlayerId.TWO)
                             },
+                            state = keyState,
                             modifier = Modifier.weight(1f),
-                        ) {
-                            Text(letter.toString())
-                        }
+                        )
                     }
                 }
             }
         }
         if (onlineMessage.isNotBlank()) {
             Spacer(modifier = Modifier.height(12.dp))
-            Text(text = onlineMessage, style = MaterialTheme.typography.bodyMedium)
+            Text(text = onlineMessage, style = MaterialTheme.typography.bodyMedium, color = colors.bodyText)
         } else if (message.isNotBlank()) {
             Spacer(modifier = Modifier.height(12.dp))
-            Text(text = message, style = MaterialTheme.typography.bodyMedium)
+            Text(text = message, style = MaterialTheme.typography.bodyMedium, color = colors.bodyText)
         }
         if (roundOver && !duelOver && effectiveMode != GameMode.ONLINE) {
             Spacer(modifier = Modifier.height(12.dp))
-            Button(onClick = { nextRound() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Next round")
-            }
+            DuoButton(text = "Next round", onClick = { nextRound() }, modifier = Modifier.fillMaxWidth())
         }
         if (displayDuelOver) {
-            EndGameDialog(
-                title = when (displayWinner) {
-                    PlayerId.ONE -> "Player One wins"
-                    PlayerId.TWO -> if (effectiveMode == GameMode.BOT) "Bot wins" else "Player Two wins"
-                    null -> "Draw"
-                },
-                subtitle = "Rounds: Player One $displayScoreOne - $displayScoreTwo Player Two.",
-                onRematch = { reset() },
-                onHome = onExit,
-            )
+            // Phase 6: the game ends on the full-screen result, not a
+            // dialog. Fires once per finished game (LaunchedEffect
+            // keyed on Unit inside the game-over branch).
+            LaunchedEffect(Unit) {
+                // A rematch return restores the finished board:
+                // the result is already shown, so do not navigate again.
+                if (rematchRequested) return@LaunchedEffect
+                onGameOver(
+                    displayWinner,
+                    displayScoreOne,
+                    displayScoreTwo,
+                    "Rounds: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo.",
+                )
+            }
         }
     }
 }
