@@ -9,20 +9,24 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import com.duoplay.app.R
 import com.duoplay.app.presentation.components.DuoButton
 import com.duoplay.app.presentation.components.DuoPlayMotion
 import com.duoplay.app.presentation.components.DarkBoardCard
@@ -33,6 +37,7 @@ import com.duoplay.app.presentation.components.rememberGatedHaptics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.duoplay.app.core.util.GameBoardSnapshot
+import com.duoplay.app.core.util.rangeToApply
 import com.duoplay.app.domain.engine.ReversiEngine
 import com.duoplay.app.domain.engine.ReversiMove
 import com.duoplay.app.domain.model.GameMode
@@ -59,6 +64,7 @@ fun ReversiScreen(
      */
     onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    val context = LocalContext.current
     val session = viewModel.session
     val engine = remember { ReversiEngine() }
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
@@ -97,8 +103,19 @@ fun ReversiScreen(
     // moves again, so the engine, not alternation, decides whose turn
     // it is).
     val onlineMoves by viewModel.onlineMoves.collectAsState()
+    val onlineIsMyTurn by viewModel.onlineIsMyTurn.collectAsState()
+    val onlineMatchId by viewModel.onlineMatchId.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
     val onlineSyncState by viewModel.onlineSyncState.collectAsState()
+
+    // Phase 2 input gate: online taps only once the match is READY
+    // (id known, initial moves applied, channel subscribed) and it
+    // is this device's turn. On one shared phone (online not
+    // configured) both players tap here, so the turn half is skipped
+    // and only READY gates. Local/bot modes are unaffected.
+    val onlineInputEnabled = effectiveMode != GameMode.ONLINE ||
+        (onlineConnection == OnlineConnectionState.READY &&
+            (!onlineConfigured || onlineIsMyTurn))
 
     fun onlineRecord(): MatchRecord = MatchRecord(
         id = UUID.randomUUID().toString(),
@@ -124,28 +141,42 @@ fun ReversiScreen(
         }
     }
 
-    // Replay every live move from a fresh game on each change, in
-    // sequence order, including pass moves, which the engine folds the
-    // same way on both devices. Re-applying a move onto the current
-    // state is NOT a no-op in every engine, so the whole ordered list
-    // is replayed from engine.newGame() instead. GameViewModel holds
-    // every accepted move in sequence order and resets the list on
-    // startOnlineMatch, so the replay is exact and also handles
-    // rejoining. The turn is published from the engine state after each
-    // replay, so a pass leaves the turn with the player who moves again.
-    LaunchedEffect(onlineMoves) {
+    // Phase 2 incremental fold: fold only the new tail of the move
+    // list onto the already-folded board, kept separate from the
+    // displayed [state] (which already includes this device's
+    // optimistic move, arriving again in the list; re-applying is
+    // not a no-op in every engine). A range starting at 0 (first
+    // fold, rejoin, list reset) rebuilds from a fresh game, exactly
+    // as the old full replay did. The turn is published from the
+    // folded state on every run — including a no-op range — so the
+    // first composition and a late slot resolution still publish it.
+    var appliedOnlineCount by remember(onlineMatchId) { mutableIntStateOf(0) }
+    var foldedOnlineState by remember(onlineMatchId) { mutableStateOf(engine.newGame()) }
+    LaunchedEffect(onlineMoves, onlineSlot, onlineMatchId) {
         if (effectiveMode == GameMode.ONLINE) {
-            var next = engine.newGame()
-            for (move in onlineMoves) {
-                if (engine.isPassJson(move.moveJson)) {
-                    next = engine.pass(next)
-                    continue
+            val range = rangeToApply(appliedOnlineCount, onlineMoves.size)
+            if (range != null) {
+                var next = if (range.first == 0) engine.newGame() else foldedOnlineState
+                for (i in range) {
+                    // Pass moves fold through the engine the same
+                    // way on both devices.
+                    if (engine.isPassJson(onlineMoves[i].moveJson)) {
+                        next = engine.pass(next)
+                        continue
+                    }
+                    val parsed = engine.moveFromJson(onlineMoves[i].moveJson) ?: continue
+                    next = engine.applyMove(next, parsed)
                 }
-                val parsed = engine.moveFromJson(move.moveJson) ?: continue
-                next = engine.applyMove(next, parsed)
+                foldedOnlineState = next
+                appliedOnlineCount = onlineMoves.size
+                if (next != state) state = next
+            } else if (onlineMoves.isEmpty() && foldedOnlineState != state) {
+                // New match (incl. start-new from a resume offer):
+                // reset the display with the folded board even
+                // though no move has arrived yet.
+                state = foldedOnlineState
             }
-            if (next != state) state = next
-            viewModel.setOnlineTurn(next.currentPlayer == onlineSlot)
+            viewModel.setOnlineTurn(foldedOnlineState.currentPlayer == onlineSlot)
         }
     }
 
@@ -178,6 +209,8 @@ fun ReversiScreen(
     // can never stall with no legal move and no pass.
     fun passTurn() {
         if (gameOver) return
+        // A pass is an online move too: same READY + turn gate.
+        if (!onlineInputEnabled) return
         if (valid.isNotEmpty()) return
         val mover = state.currentPlayer
         val next = engine.pass(state)
@@ -207,17 +240,17 @@ fun ReversiScreen(
     }
 
     val turnText = when {
-        gameOver && winner != null -> if (winner == PlayerId.ONE) "$nameOne wins" else "$nameTwo wins"
-        gameOver -> "Draw"
+        gameOver && winner != null -> if (winner == PlayerId.ONE) stringResource(R.string.games_player_wins, nameOne) else stringResource(R.string.games_player_wins, nameTwo)
+        gameOver -> stringResource(R.string.draw)
         effectiveMode == GameMode.ONLINE && onlineConfigured ->
             if (state.currentPlayer == onlineSlot) {
-                if (valid.isEmpty()) "Your move - you have no legal move, pass" else "Your move"
+                if (valid.isEmpty()) stringResource(R.string.games_reversi_your_move_you_have_no_legal) else stringResource(R.string.games_your_move_text)
             } else {
-                "Waiting for your partner"
+                stringResource(R.string.games_waiting_for_partner_text)
             }
-        valid.isEmpty() -> "No legal move - pass the turn"
-        state.currentPlayer == PlayerId.ONE -> "$nameOne to move (filled disc) - $discsOne discs"
-        else -> if (effectiveMode == GameMode.BOT) "Bot is thinking (ring)" else "$nameTwo to move (ring) - $discsTwo discs"
+        valid.isEmpty() -> stringResource(R.string.games_reversi_no_legal_move_pass_the_turn)
+        state.currentPlayer == PlayerId.ONE -> stringResource(R.string.games_reversi_to_move_filled_disc_discs, nameOne, discsOne)
+        else -> if (effectiveMode == GameMode.BOT) stringResource(R.string.games_gomoku_bot_is_thinking_ring) else stringResource(R.string.games_reversi_to_move_ring_discs, nameTwo, discsTwo)
     }
 
     // Phase 6 board: the placed disc plus every disc the move flips
@@ -243,7 +276,7 @@ fun ReversiScreen(
         recordError = recordError,
         onRetryRecord = { viewModel.retryRecordMatch() },
         onDismissRecordError = { viewModel.clearRecordError() },
-        title = "Reversi",
+        title = stringResource(R.string.games_reversi_reversi),
         scoreOne = scoreOne,
         scoreTwo = scoreTwo,
         turnText = turnText,
@@ -255,7 +288,7 @@ fun ReversiScreen(
         turnPlayerName = if (state.currentPlayer == PlayerId.ONE) {
             nameOne
         } else if (effectiveMode == GameMode.BOT) {
-            "Bot"
+            stringResource(R.string.bot)
         } else {
             nameTwo
         },
@@ -272,7 +305,8 @@ fun ReversiScreen(
         onHome = onExit,
         bestOf = session.bestOf,
         round = if (gameOver) null else scoreOne + scoreTwo + 1,
-        onlineConnection = onlineConnection,
+        viewModel = viewModel,
+        onRetryOnline = { startOnline() },
         onRefresh = { reset() },
         rematchEnabled = gameOver,
     ) {
@@ -285,17 +319,17 @@ fun ReversiScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                .pointerInput(state, gameOver) {
+                .pointerInput(state, gameOver, onlineInputEnabled, onlineSyncState) {
                     detectTapGestures { offset ->
                         if (gameOver) return@detectTapGestures
                         if (effectiveMode == GameMode.BOT && state.currentPlayer == PlayerId.TWO) return@detectTapGestures
-                        if (effectiveMode == GameMode.ONLINE && onlineConfigured) {
-                            // Two devices: only move on this device's turn,
-                            // judged by the engine (a pass means the same
-                            // player moves again), and never while a partner
-                            // move is still missing, or the boards diverge.
-                            if (state.currentPlayer != onlineSlot) return@detectTapGestures
-                            if (onlineSyncState.bufferedMoves.isNotEmpty()) return@detectTapGestures
+                        if (effectiveMode == GameMode.ONLINE) {
+                            // Only move once READY and on this device's
+                            // turn (published from the folded engine
+                            // state), and never while a partner move is
+                            // still missing, or the boards diverge.
+                            if (!onlineInputEnabled) return@detectTapGestures
+                            if (onlineConfigured && onlineSyncState.bufferedMoves.isNotEmpty()) return@detectTapGestures
                         }
                         val step = size.width / 8f
                         val col = (offset.x / step).toInt().coerceIn(0, 7)
@@ -396,7 +430,7 @@ fun ReversiScreen(
         }
         if (!gameOver && valid.isEmpty()) {
             Spacer(modifier = Modifier.height(12.dp))
-            DuoButton(text = "Pass", onClick = { passTurn() })
+            DuoButton(text = stringResource(R.string.games_reversi_pass), onClick = { passTurn() })
         }
         if (gameOver) {
             // Phase 6: the game ends on the full-screen result, not a
@@ -410,7 +444,7 @@ fun ReversiScreen(
                     winner,
                     scoreOne,
                     scoreTwo,
-                    "Discs: $nameOne $discsOne - $discsTwo $nameTwo.",
+                    context.getString(R.string.games_reversi_discs, nameOne, discsOne, discsTwo, nameTwo),
                 )
             }
         }

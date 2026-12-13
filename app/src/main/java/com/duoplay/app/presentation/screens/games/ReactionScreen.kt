@@ -16,14 +16,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.duoplay.app.core.util.GameBoardSnapshot
+import com.duoplay.app.core.util.rangeToApply
 import com.duoplay.app.domain.engine.OnlineSetup
 import com.duoplay.app.domain.engine.ReactionEngine
 import com.duoplay.app.domain.engine.ReactionEngine.Companion.ONLINE_ROUNDS
@@ -78,6 +83,7 @@ fun ReactionScreen(
      */
     onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    val context = LocalContext.current
     // Phase 5: settings-gated haptics — off means no vibration anywhere.
     val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val session = viewModel.session
@@ -87,21 +93,29 @@ fun ReactionScreen(
     val nameOne by viewModel.playerOneName.collectAsState()
     val nameTwo by viewModel.playerTwoName.collectAsState()
     var effectiveMode by remember { mutableStateOf(mode) }
-    var phase by remember { mutableStateOf(ReactionPhase.WAITING) }
-    var roundWinners by remember { mutableStateOf<List<PlayerId?>>(emptyList()) }
-    var scoreOne by rememberSaveable { mutableStateOf(0) }
-    var scoreTwo by rememberSaveable { mutableStateOf(0) }
-    var attemptPlayer by remember { mutableStateOf(PlayerId.ONE) }
-    var timeOneMs by rememberSaveable { mutableStateOf<Long?>(null) }
-    var timeTwoMs by rememberSaveable { mutableStateOf<Long?>(null) }
-    var lastTimeMs by rememberSaveable { mutableStateOf<Long?>(null) }
-    var goAtMs by rememberSaveable { mutableStateOf(0L) }
-    var message by rememberSaveable { mutableStateOf("Tap Start to begin round 1.") }
-    var botPlaying by rememberSaveable { mutableStateOf(false) }
+    // Board survives rotation and process death (Phase 3 item 1):
+    // the full local state (phase, round winners, scores, attempt
+    // player, recorded times) encodes to one String that
+    // rememberSaveable persists. A corrupt snapshot restarts the
+    // series instead of crashing. Timer choice: a round saved in
+    // READY or GO restores to WAITING (decode does this), so the
+    // attempt restarts from Start with scores and winners kept;
+    // the green timestamp below is deliberately NOT saveable, so
+    // no reaction time is ever measured against a pre-rotation
+    // clock. In ONLINE mode the fold below rebuilds the shared
+    // state from the move list, which stays the source of truth.
+    var board by rememberSaveable(
+        stateSaver = Saver(
+            save = { GameBoardSnapshot.encodeReaction(it) },
+            restore = { GameBoardSnapshot.decodeReaction(it) ?: GameBoardSnapshot.ReactionBoard() },
+        ),
+    ) { mutableStateOf(GameBoardSnapshot.ReactionBoard()) }
+    var goAtMs by remember { mutableStateOf(0L) }
 
     // Live online play: replay the whole ordered move list from a
     // fresh state on every change (see the engine foldOnlineMoves).
     val onlineMoves by viewModel.onlineMoves.collectAsState()
+    val onlineIsMyTurn by viewModel.onlineIsMyTurn.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
     val onlineConnection by viewModel.onlineConnection.collectAsState()
     // Phase 6: whether the result screen asked for a rematch
@@ -115,12 +129,31 @@ fun ReactionScreen(
     val onlineMatchId by viewModel.onlineMatchId.collectAsState()
     var onlineState by remember { mutableStateOf(engine.foldOnlineMoves(emptyList(), null)) }
     var onlineSetupSent by rememberSaveable { mutableStateOf(false) }
-    var onlinePhase by remember { mutableStateOf(ReactionPhase.WAITING) }
+    // Saveable (Phase 3 item 1): without this, rotation during
+    // READY/GO reset the pad to WAITING while onlineGoHandledRound
+    // stayed set, so the go effect never re-ran and the round stuck.
+    var onlinePhase by rememberSaveable(
+        stateSaver = Saver<ReactionPhase, String>(
+            save = { it.name },
+            restore = {
+                runCatching { ReactionPhase.valueOf(it) }.getOrNull() ?: ReactionPhase.WAITING
+            },
+        ),
+    ) { mutableStateOf(ReactionPhase.WAITING) }
     var onlineGoAtMs by rememberSaveable { mutableStateOf(0L) }
     var onlineGoHandledRound by rememberSaveable { mutableStateOf(-1) }
     var onlineLastTimeMs by rememberSaveable { mutableStateOf<Long?>(null) }
-    var onlineMessage by rememberSaveable { mutableStateOf("Waiting for $nameOne to start the race.") }
+    var onlineMessage by rememberSaveable { mutableStateOf(context.getString(R.string.games_reaction_waiting_for_to_start_the_race, nameOne)) }
     var onlineReportedRound by rememberSaveable { mutableStateOf(-1) }
+
+    // Phase 2 input gate: online taps only once the match is READY
+    // (id known, initial moves applied, channel subscribed) and it
+    // is this device's turn. On one shared phone (online not
+    // configured) both players tap here, so the turn half is skipped
+    // and only READY gates. Local/bot modes are unaffected.
+    val onlineInputEnabled = effectiveMode != GameMode.ONLINE ||
+        (onlineConnection == OnlineConnectionState.READY &&
+            (!onlineConfigured || onlineIsMyTurn))
 
     // The record is only a template (pair + game): its id is ignored
     // — the server returns the real match id (see GameViewModel).
@@ -146,16 +179,68 @@ fun ReactionScreen(
         }
     }
 
-    val onlineMatchSeed: Long? = remember(onlineMoves) {
-        onlineMoves.mapNotNull { OnlineSetup.parseSetupJson(it.moveJson)?.seed }.firstOrNull()
+    // Phase 2: the match seed is picked out of the new tail only
+    // (below), not by rescanning the whole move list per tap.
+    var onlineMatchSeed by remember(onlineMatchId) { mutableStateOf<Long?>(null) }
+
+    // Phase 2 incremental fold: rangeToApply skips no-op changes
+    // and the seed scan reads only the new tail, but the engine's
+    // foldOnlineMoves only folds from a fresh state (it takes no
+    // seed state), so a non-empty tail still refolds the whole
+    // list here. Making this truly incremental needs an engine
+    // fold-from-state overload, which is outside the screen layer;
+    // the applied count is tracked so that change is a drop-in
+    // when it lands.
+    var appliedOnlineCount by remember(onlineMatchId) { mutableIntStateOf(0) }
+    LaunchedEffect(onlineMoves) {
+        if (effectiveMode == GameMode.ONLINE) {
+            val range = rangeToApply(appliedOnlineCount, onlineMoves.size)
+            if (range != null) {
+                if (range.first == 0) onlineMatchSeed = null
+                if (onlineMatchSeed == null) {
+                    onlineMatchSeed = range.firstNotNullOfOrNull {
+                        OnlineSetup.parseSetupJson(onlineMoves[it].moveJson)?.seed
+                    }
+                }
+                onlineState = engine.foldOnlineMoves(
+                    onlineMoves.map { it.moveJson },
+                    onlineMatchSeed,
+                )
+                appliedOnlineCount = onlineMoves.size
+            }
+        }
     }
 
-    // Replay from fresh: rebuild the shared state from the whole
-    // ordered move list whenever it changes. This also handles
-    // rejoining a match the partner already started.
-    LaunchedEffect(onlineMoves, onlineMatchSeed) {
+    // Phase 2 turn publishing: both players tap in the same round,
+    // so this device may always act once READY.
+    // Keyed on the connection too: setOnlineTurn is ignored until
+    // flexible mode is selected, so republishing on READY covers
+    // any declaration-order race with the start effect.
+    LaunchedEffect(effectiveMode, onlineConnection) {
         if (effectiveMode == GameMode.ONLINE) {
-            onlineState = engine.foldOnlineMoves(onlineMoves.map { it.moveJson }, onlineMatchSeed)
+            viewModel.setOnlineTurn(true)
+        }
+    }
+
+
+    // Phase 2 start-new: when the match id changes from one match
+    // to another (start-new from a resume offer; a rematch goes
+    // through reset() instead), clear this screen's per-match
+    // online flags so the fresh match can set up again. The first
+    // id (null -> id, joining/resuming) must not clear anything.
+    var previousOnlineMatchId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(onlineMatchId) {
+        val previous = previousOnlineMatchId
+        previousOnlineMatchId = onlineMatchId
+        if (previous != null && onlineMatchId != null &&
+            previous != onlineMatchId && effectiveMode == GameMode.ONLINE
+        ) {
+            onlineSetupSent = false
+            onlinePhase = ReactionPhase.WAITING
+            onlineGoHandledRound = -1
+            onlineLastTimeMs = null
+            onlineReportedRound = -1
+            onlineMessage = context.getString(R.string.games_reaction_waiting_for_to_start_the_race, nameOne)
         }
     }
 
@@ -164,7 +249,7 @@ fun ReactionScreen(
     LaunchedEffect(onlineMoves, onlineSlot, onlineConnection, onlineMatchId) {
         val matchId = onlineMatchId ?: return@LaunchedEffect
         if (effectiveMode == GameMode.ONLINE && !onlineSetupSent &&
-            onlineConnection != OnlineConnectionState.OFFLINE &&
+            onlineConnection == OnlineConnectionState.READY &&
             onlineSlot == PlayerId.ONE && onlineMatchSeed == null
         ) {
             viewModel.sendOnlineMove(
@@ -186,7 +271,7 @@ fun ReactionScreen(
         val current = onlineCurrentRound ?: return@LaunchedEffect
         val seed = onlineMatchSeed ?: return@LaunchedEffect
         if (effectiveMode != GameMode.ONLINE) return@LaunchedEffect
-        if (onlineConnection == OnlineConnectionState.OFFLINE) return@LaunchedEffect
+        if (onlineConnection != OnlineConnectionState.READY) return@LaunchedEffect
         if (onlineSlot != PlayerId.ONE) return@LaunchedEffect
         if (onlineState.goDelays.containsKey(current)) return@LaunchedEffect
         viewModel.sendOnlineMove(
@@ -199,9 +284,15 @@ fun ReactionScreen(
     // When the "go" for the current round arrives, wait its delay and
     // then show green. This effect is keyed only on the round and on
     // whether its go has arrived, so later moves (for example the
-    // partner's tap) cannot restart the wait. Each device shows green
-    // from its own clock, so the two green times differ by network
-    // latency: the race is approximate, not millisecond-perfect.
+    // partner's tap) cannot restart the wait. Phase 2 server clock:
+    // green is anchored at serverNowMs() + delayMs on arrival and
+    // the tap is measured against the same server clock, so
+    // device-clock skew no longer counts as reaction time. Limit:
+    // the anchor is still go *arrival* on each device (the host's
+    // own go arrives immediately, the partner's after network
+    // latency), so green still differs by that latency; a truly
+    // shared green needs the go move to carry a server epoch,
+    // which is an engine/VM change.
     LaunchedEffect(onlineCurrentRound, onlineState.goDelays.containsKey(onlineCurrentRound ?: -1)) {
         val current = onlineCurrentRound ?: return@LaunchedEffect
         if (effectiveMode != GameMode.ONLINE) return@LaunchedEffect
@@ -209,10 +300,30 @@ fun ReactionScreen(
         if (onlineGoHandledRound == current) return@LaunchedEffect
         onlineGoHandledRound = current
         onlinePhase = ReactionPhase.READY
-        onlineMessage = "Wait for green, then tap as fast as you can."
+        onlineMessage = context.getString(R.string.games_reaction_wait_for_green_then_tap_as)
+        onlineGoAtMs = viewModel.serverNowMs() + delayMs
         delay(delayMs)
-        onlineGoAtMs = System.currentTimeMillis()
-        onlinePhase = ReactionPhase.GO
+        // A too-early tap during the wait set DONE; do not overwrite
+        // it with GO (the pad would reopen for a second tap).
+        if (onlinePhase == ReactionPhase.READY) {
+            onlinePhase = ReactionPhase.GO
+        }
+    }
+
+    // Phase 3 item 1: after rotation during READY, the go effect
+    // above does not re-run (the round is already handled), so this
+    // effect waits out the remaining time to the saved green
+    // timestamp and then shows green. In the normal flow both
+    // effects race to GO with the same result; a too-early tap
+    // (phase DONE) cancels the wait via the phase check.
+    LaunchedEffect(onlinePhase, onlineCurrentRound) {
+        if (effectiveMode != GameMode.ONLINE) return@LaunchedEffect
+        if (onlinePhase != ReactionPhase.READY) return@LaunchedEffect
+        val remainingMs = onlineGoAtMs - viewModel.serverNowMs()
+        if (remainingMs > 0) delay(remainingMs)
+        if (onlinePhase == ReactionPhase.READY) {
+            onlinePhase = ReactionPhase.GO
+        }
     }
 
     // A new round resets the pad to waiting.
@@ -232,22 +343,22 @@ fun ReactionScreen(
         onlineReportedRound = lastResolved
         val winner = onlineState.roundWinners[lastResolved]
         onlineMessage = when (winner) {
-            PlayerId.ONE -> "$nameOne takes round ${lastResolved + 1}."
-            PlayerId.TWO -> "$nameTwo takes round ${lastResolved + 1}."
-            null -> "Round ${lastResolved + 1} drawn - both too early or equal."
+            PlayerId.ONE -> context.getString(R.string.games_reaction_takes_round, nameOne, lastResolved + 1)
+            PlayerId.TWO -> context.getString(R.string.games_reaction_takes_round, nameTwo, lastResolved + 1)
+            null -> context.getString(R.string.games_reaction_round_drawn_both_too_early_or, lastResolved + 1)
         }
     }
 
-    val seriesWinner = engine.seriesWinner(roundWinners)
+    val seriesWinner = engine.seriesWinner(board.roundWinners)
     val seriesOver = if (effectiveMode == GameMode.ONLINE) {
         onlineSeriesOver
     } else {
-        roundWinners.size >= session.bestOf && seriesWinner != null ||
-            scoreOne >= 4 || scoreTwo >= 4
+        board.roundWinners.size >= session.bestOf && seriesWinner != null ||
+            board.scoreOne >= 4 || board.scoreTwo >= 4
     }
     val displaySeriesWinner = if (effectiveMode == GameMode.ONLINE) onlineSeriesWinner else seriesWinner
-    val displayScoreOne = if (effectiveMode == GameMode.ONLINE) onlineState.scoreOne else scoreOne
-    val displayScoreTwo = if (effectiveMode == GameMode.ONLINE) onlineState.scoreTwo else scoreTwo
+    val displayScoreOne = if (effectiveMode == GameMode.ONLINE) onlineState.scoreOne else board.scoreOne
+    val displayScoreTwo = if (effectiveMode == GameMode.ONLINE) onlineState.scoreTwo else board.scoreTwo
 
     LaunchedEffect(seriesOver) {
         if (seriesOver) {
@@ -256,103 +367,117 @@ fun ReactionScreen(
     }
 
     // Random wait, then green.
-    LaunchedEffect(phase) {
+    LaunchedEffect(board.phase) {
         if (effectiveMode == GameMode.ONLINE) return@LaunchedEffect
-        if (phase == ReactionPhase.READY) {
+        if (board.phase == ReactionPhase.READY) {
             delay(Random.nextLong(1000, 4000))
-            if (phase == ReactionPhase.READY) {
+            if (board.phase == ReactionPhase.READY) {
                 goAtMs = System.currentTimeMillis()
-                phase = ReactionPhase.GO
+                board = board.copy(phase = ReactionPhase.GO)
             }
         }
     }
 
     fun finishRound() {
-        val one = timeOneMs
-        val two = timeTwoMs
+        val one = board.timeOneMs
+        val two = board.timeTwoMs
         val roundWinner: PlayerId? = when {
             one != null && two != null -> if (one < two) PlayerId.ONE else PlayerId.TWO
             one != null -> PlayerId.ONE
             two != null -> PlayerId.TWO
             else -> null
         }
-        roundWinners = roundWinners + roundWinner
-        if (roundWinner == PlayerId.ONE) scoreOne++ else if (roundWinner == PlayerId.TWO) scoreTwo++
-        message = when {
-            one != null && two != null -> "$nameOne: ${one}ms, $nameTwo: ${two}ms. " +
-                if (roundWinner == PlayerId.ONE) "$nameOne takes the round." else "$nameTwo takes the round."
-            one != null -> "$nameOne: ${one}ms. $nameTwo false-started."
-            two != null -> "$nameTwo: ${two}ms. $nameOne false-started."
-            else -> "Both false-started. No winner this round."
-        }
-        timeOneMs = null
-        timeTwoMs = null
-        attemptPlayer = PlayerId.ONE
-        phase = ReactionPhase.DONE
+        board = board.copy(
+            roundWinners = board.roundWinners + roundWinner,
+            scoreOne = board.scoreOne + if (roundWinner == PlayerId.ONE) 1 else 0,
+            scoreTwo = board.scoreTwo + if (roundWinner == PlayerId.TWO) 1 else 0,
+            message = when {
+                one != null && two != null -> context.getString(R.string.games_reaction_ms_ms, nameOne, one, nameTwo, two) +
+                    if (roundWinner == PlayerId.ONE) context.getString(R.string.games_reaction_takes_the_round, nameOne) else context.getString(R.string.games_reaction_takes_the_round, nameTwo)
+                one != null -> context.getString(R.string.games_reaction_ms_false_started, nameOne, one, nameTwo)
+                two != null -> context.getString(R.string.games_reaction_ms_false_started, nameTwo, two, nameOne)
+                else -> context.getString(R.string.games_reaction_both_false_started_no_winner_this)
+            },
+            timeOneMs = null,
+            timeTwoMs = null,
+            attemptPlayer = PlayerId.ONE,
+            phase = ReactionPhase.DONE,
+        )
     }
 
     // Bot takes its attempt after Player One.
-    LaunchedEffect(attemptPlayer, phase, effectiveMode) {
-        if (effectiveMode == GameMode.BOT && attemptPlayer == PlayerId.TWO && phase == ReactionPhase.WAITING && !seriesOver) {
-            botPlaying = true
+    LaunchedEffect(board.attemptPlayer, board.phase, effectiveMode) {
+        if (effectiveMode == GameMode.BOT && board.attemptPlayer == PlayerId.TWO && board.phase == ReactionPhase.WAITING && !seriesOver) {
+            board = board.copy(botPlaying = true)
             delay(900)
             val botMs = Random.nextLong(200, 480)
-            timeTwoMs = botMs
-            lastTimeMs = botMs
+            board = board.copy(timeTwoMs = botMs, lastTimeMs = botMs)
             finishRound()
-            botPlaying = false
+            board = board.copy(botPlaying = false)
         }
     }
 
     fun startAttempt() {
-        phase = ReactionPhase.READY
-        message = "Wait for green, then tap as fast as you can."
+        board = board.copy(
+            phase = ReactionPhase.READY,
+            message = context.getString(R.string.games_reaction_wait_for_green_then_tap_as),
+        )
     }
 
     fun onTap() {
         haptics.tap()
-        when (phase) {
+        when (board.phase) {
             ReactionPhase.WAITING -> startAttempt()
             ReactionPhase.READY -> {
                 // Too early.
-                phase = ReactionPhase.TOO_EARLY
-                message = "${if (attemptPlayer == PlayerId.ONE) nameOne else nameTwo} tapped too early."
-                if (attemptPlayer == PlayerId.ONE) {
+                if (board.attemptPlayer == PlayerId.ONE) {
                     if (effectiveMode == GameMode.BOT) {
-                        timeTwoMs = Random.nextLong(200, 480)
+                        board = board.copy(
+                            phase = ReactionPhase.TOO_EARLY,
+                            message = context.getString(R.string.games_reaction_tapped_too_early, nameOne),
+                            timeTwoMs = Random.nextLong(200, 480),
+                        )
                         finishRound()
                     } else {
-                        attemptPlayer = PlayerId.TWO
-                        phase = ReactionPhase.WAITING
-                        message = "$nameOne false-started. $nameTwo: tap Start when ready."
+                        board = board.copy(
+                            attemptPlayer = PlayerId.TWO,
+                            phase = ReactionPhase.WAITING,
+                            message = context.getString(R.string.games_reaction_false_started_tap_start_when_ready, nameOne, nameTwo),
+                        )
                     }
                 } else {
+                    board = board.copy(
+                        phase = ReactionPhase.TOO_EARLY,
+                        message = context.getString(R.string.games_reaction_tapped_too_early, nameTwo),
+                    )
                     finishRound()
                 }
             }
             ReactionPhase.GO -> {
                 val ms = System.currentTimeMillis() - goAtMs
-                lastTimeMs = ms
-                if (attemptPlayer == PlayerId.ONE) {
-                    timeOneMs = ms
-                    if (effectiveMode == GameMode.BOT) {
-                        attemptPlayer = PlayerId.TWO
-                        phase = ReactionPhase.WAITING
-                        message = "$nameOne: ${ms}ms. Bot is up next."
-                    } else {
-                        attemptPlayer = PlayerId.TWO
-                        phase = ReactionPhase.WAITING
-                        message = "$nameOne: ${ms}ms. $nameTwo: tap Start when ready."
-                    }
+                if (board.attemptPlayer == PlayerId.ONE) {
+                    board = board.copy(
+                        lastTimeMs = ms,
+                        timeOneMs = ms,
+                        attemptPlayer = PlayerId.TWO,
+                        phase = ReactionPhase.WAITING,
+                        message = if (effectiveMode == GameMode.BOT) {
+                            context.getString(R.string.games_reaction_ms_bot_is_up_next, nameOne, ms)
+                        } else {
+                            context.getString(R.string.games_reaction_ms_tap_start_when_ready, nameOne, ms, nameTwo)
+                        },
+                    )
                 } else {
-                    timeTwoMs = ms
+                    board = board.copy(lastTimeMs = ms, timeTwoMs = ms)
                     finishRound()
                 }
             }
             ReactionPhase.TOO_EARLY, ReactionPhase.DONE -> {
-                if (phase == ReactionPhase.DONE && !seriesOver) {
-                    phase = ReactionPhase.WAITING
-                    message = "Tap Start to begin round ${roundWinners.size + 1}."
+                if (board.phase == ReactionPhase.DONE && !seriesOver) {
+                    board = board.copy(
+                        phase = ReactionPhase.WAITING,
+                        message = context.getString(R.string.games_reaction_tap_start_to_begin_round, board.roundWinners.size + 1),
+                    )
                 }
             }
         }
@@ -360,12 +485,13 @@ fun ReactionScreen(
 
     fun onTapOnline() {
         haptics.tap()
+        if (!onlineInputEnabled) return
         val current = onlineCurrentRound ?: return
         if (seriesOver) return
         if (onlineState.tappedPlayers[current].orEmpty().contains(onlineSlot)) return
         when (onlinePhase) {
             ReactionPhase.GO -> {
-                val ms = System.currentTimeMillis() - onlineGoAtMs
+                val ms = viewModel.serverNowMs() - onlineGoAtMs
                 onlineLastTimeMs = ms
                 viewModel.sendOnlineMove(
                     engine.tapJson(current, ms, onlineSlot),
@@ -373,7 +499,7 @@ fun ReactionScreen(
                     onlineSlot,
                 )
                 onlinePhase = ReactionPhase.DONE
-                onlineMessage = "Waiting for your partner's tap."
+                onlineMessage = context.getString(R.string.games_reaction_waiting_for_your_partner_s_tap)
             }
             ReactionPhase.READY -> {
                 // Too early: counts as no valid tap for this round, and
@@ -384,7 +510,7 @@ fun ReactionScreen(
                     onlineSlot,
                 )
                 onlinePhase = ReactionPhase.DONE
-                onlineMessage = "Too early. Waiting for your partner's tap."
+                onlineMessage = context.getString(R.string.games_reaction_too_early_waiting_for_your_partner)
             }
             else -> Unit
         }
@@ -396,7 +522,7 @@ fun ReactionScreen(
             onlinePhase = ReactionPhase.WAITING
             onlineGoHandledRound = -1
             onlineLastTimeMs = null
-            onlineMessage = "Waiting for $nameOne to start the race."
+            onlineMessage = context.getString(R.string.games_reaction_waiting_for_to_start_the_race, nameOne)
             onlineReportedRound = -1
             onlineState = engine.foldOnlineMoves(emptyList(), null)
             viewModel.resetRecorded()
@@ -404,15 +530,7 @@ fun ReactionScreen(
             viewModel.startOnlineMatch(onlineRecord())
             return
         }
-        roundWinners = emptyList()
-        scoreOne = 0
-        scoreTwo = 0
-        attemptPlayer = PlayerId.ONE
-        timeOneMs = null
-        timeTwoMs = null
-        lastTimeMs = null
-        phase = ReactionPhase.WAITING
-        message = "Tap Start to begin round 1."
+        board = GameBoardSnapshot.ReactionBoard()
         viewModel.resetRecorded()
     }
 
@@ -430,20 +548,20 @@ fun ReactionScreen(
 
     val turnText = when {
         effectiveMode == GameMode.ONLINE && onlineMatchSeed == null ->
-            "Waiting for $nameOne to start the race"
-        effectiveMode == GameMode.ONLINE && seriesOver -> "Race finished"
+            stringResource(R.string.games_reaction_waiting_for_to_start_the_race_2, nameOne)
+        effectiveMode == GameMode.ONLINE && seriesOver -> stringResource(R.string.games_race_finished)
         effectiveMode == GameMode.ONLINE ->
-            "Round ${(onlineCurrentRound ?: ONLINE_ROUNDS - 1) + 1} of 7 - first to 4 wins"
-        seriesOver -> "Race finished"
-        attemptPlayer == PlayerId.ONE -> "$nameOne's attempt - round ${roundWinners.size + 1}"
-        else -> if (effectiveMode == GameMode.BOT) "Bot's attempt" else "$nameTwo's attempt - round ${roundWinners.size + 1}"
+            stringResource(R.string.games_reaction_round_of_7_first_to_4, (onlineCurrentRound ?: ONLINE_ROUNDS - 1) + 1)
+        seriesOver -> stringResource(R.string.games_race_finished)
+        board.attemptPlayer == PlayerId.ONE -> stringResource(R.string.games_reaction_s_attempt_round, nameOne, board.roundWinners.size + 1)
+        else -> if (effectiveMode == GameMode.BOT) stringResource(R.string.games_reaction_bot_s_attempt) else stringResource(R.string.games_reaction_s_attempt_round, nameTwo, board.roundWinners.size + 1)
     }
 
     GameScreenScaffold(
         recordError = recordError,
         onRetryRecord = { viewModel.retryRecordMatch() },
         onDismissRecordError = { viewModel.clearRecordError() },
-        title = "Reaction Race",
+        title = stringResource(R.string.games_reaction_reaction_race),
         scoreOne = displayScoreOne,
         scoreTwo = displayScoreTwo,
         turnText = turnText,
@@ -463,9 +581,10 @@ fun ReactionScreen(
                 R.string.games_reaction_round_of,
                 (onlineCurrentRound ?: ONLINE_ROUNDS - 1) + 1,
             )
-            else -> stringResource(R.string.games_reaction_round_of, roundWinners.size + 1)
+            else -> stringResource(R.string.games_reaction_round_of, board.roundWinners.size + 1)
         },
-        onlineConnection = onlineConnection,
+        viewModel = viewModel,
+        onRetryOnline = { viewModel.setOnlineTurnMode(true); viewModel.startOnlineMatch(onlineRecord()) },
         onRefresh = { reset() },
         rematchEnabled = seriesOver,
     ) {
@@ -502,7 +621,7 @@ fun ReactionScreen(
                         .fillMaxWidth()
                         .aspectRatio(1.2f)
                         .clickable(
-                            enabled = !seriesOver && onlineMatchSeed != null &&
+                            enabled = onlineInputEnabled && !seriesOver && onlineMatchSeed != null &&
                                 (onlinePhase == ReactionPhase.GO || onlinePhase == ReactionPhase.READY) && !iTapped,
                             onClick = { onTapOnline() },
                         ),
@@ -510,11 +629,11 @@ fun ReactionScreen(
                 ) {
                     Text(
                         text = when (onlinePhase) {
-                            ReactionPhase.WAITING -> "Wait for green"
-                            ReactionPhase.READY -> "Wait for green"
-                            ReactionPhase.GO -> "Tap now"
-                            ReactionPhase.TOO_EARLY -> "Too early"
-                            ReactionPhase.DONE -> "Waiting for partner"
+                            ReactionPhase.WAITING -> stringResource(R.string.games_reaction_wait_for_green)
+                            ReactionPhase.READY -> stringResource(R.string.games_reaction_wait_for_green)
+                            ReactionPhase.GO -> stringResource(R.string.games_reaction_tap_now)
+                            ReactionPhase.TOO_EARLY -> stringResource(R.string.games_reaction_too_early)
+                            ReactionPhase.DONE -> stringResource(R.string.games_reaction_waiting_for_partner)
                         },
                         style = MaterialTheme.typography.headlineMedium,
                         color = padLabelColor,
@@ -525,10 +644,10 @@ fun ReactionScreen(
             Text(text = onlineMessage, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
             onlineLastTimeMs?.let { ms ->
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(text = "Last reaction: ${ms}ms", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                Text(text = context.getString(R.string.games_reaction_last_reaction_ms, ms), style = MaterialTheme.typography.titleMedium, color = colors.ink)
             }
             Text(
-                text = "Rounds won: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo. First to 4 wins.",
+                text = stringResource(R.string.games_reaction_rounds_won_first_to_4_wins, nameOne, displayScoreOne, displayScoreTwo, nameTwo),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.bodyText,
             )
@@ -537,13 +656,13 @@ fun ReactionScreen(
                 color = colors.bodyText,
             )
         } else {
-            val padColor = when (phase) {
+            val padColor = when (board.phase) {
                 ReactionPhase.GO -> colors.playerTwo
                 ReactionPhase.TOO_EARLY -> colors.playerOne
                 else -> colors.line
             }
-            val padLabelColor = if (phase == ReactionPhase.GO ||
-                phase == ReactionPhase.TOO_EARLY
+            val padLabelColor = if (board.phase == ReactionPhase.GO ||
+                board.phase == ReactionPhase.TOO_EARLY
             ) {
                 markColorOn(padColor)
             } else {
@@ -560,18 +679,18 @@ fun ReactionScreen(
                         .fillMaxWidth()
                         .aspectRatio(1.2f)
                         .clickable(
-                            enabled = !botPlaying && !seriesOver,
+                            enabled = !board.botPlaying && !seriesOver,
                             onClick = { onTap() },
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = when (phase) {
-                            ReactionPhase.WAITING -> "Start"
-                            ReactionPhase.READY -> "Wait for green"
-                            ReactionPhase.GO -> "Tap now"
-                            ReactionPhase.TOO_EARLY -> "Too early"
-                            ReactionPhase.DONE -> "Next round"
+                        text = when (board.phase) {
+                            ReactionPhase.WAITING -> stringResource(R.string.games_reaction_start)
+                            ReactionPhase.READY -> stringResource(R.string.games_reaction_wait_for_green)
+                            ReactionPhase.GO -> stringResource(R.string.games_reaction_tap_now)
+                            ReactionPhase.TOO_EARLY -> stringResource(R.string.games_reaction_too_early)
+                            ReactionPhase.DONE -> stringResource(R.string.games_next_round)
                         },
                         style = MaterialTheme.typography.headlineMedium,
                         color = padLabelColor,
@@ -579,13 +698,13 @@ fun ReactionScreen(
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
-            Text(text = message, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-            lastTimeMs?.let { ms ->
+            Text(text = board.message, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+            board.lastTimeMs?.let { ms ->
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(text = "Last reaction: ${ms}ms", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                Text(text = context.getString(R.string.games_reaction_last_reaction_ms, ms), style = MaterialTheme.typography.titleMedium, color = colors.ink)
             }
             Text(
-                text = "Rounds won: $nameOne $scoreOne - $scoreTwo $nameTwo. First to 4 wins.",
+                text = stringResource(R.string.games_reaction_rounds_won_first_to_4_wins, nameOne, board.scoreOne, board.scoreTwo, nameTwo),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.bodyText,
             )
@@ -602,7 +721,7 @@ fun ReactionScreen(
                     displaySeriesWinner,
                     displayScoreOne,
                     displayScoreTwo,
-                    "Rounds: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo.",
+                    context.getString(R.string.games_rounds_line, nameOne, displayScoreOne, displayScoreTwo, nameTwo),
                 )
             }
         }

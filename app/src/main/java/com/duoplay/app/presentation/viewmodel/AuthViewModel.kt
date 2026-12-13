@@ -102,10 +102,20 @@ class AuthViewModel @Inject constructor(
         }
         viewModelScope.launch {
             _state.update { it.copy(submitting = true, error = null) }
-            val result = if (current.mode == AuthMode.SIGN_UP) {
-                authRepository.signUpWithEmail(current.email.trim(), current.password, current.displayName.trim())
-            } else {
-                authRepository.signInWithEmail(current.email.trim(), current.password)
+            // Repositories report failures as Result, but a throw
+            // outside that contract (e.g. a local storage failure
+            // offline) must still clear the spinner and show an
+            // error, never crash or spin forever.
+            val result = try {
+                if (current.mode == AuthMode.SIGN_UP) {
+                    authRepository.signUpWithEmail(current.email.trim(), current.password, current.displayName.trim())
+                } else {
+                    authRepository.signInWithEmail(current.email.trim(), current.password)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
             }
             result.onSuccess {
                 // Session flips to SignedIn; the screen navigates on that.
@@ -126,7 +136,13 @@ class AuthViewModel @Inject constructor(
         val email = _state.value.confirmationEmail ?: return
         viewModelScope.launch {
             _state.update { it.copy(resending = true, error = null) }
-            val result = authRepository.resendConfirmation(email)
+            val result = try {
+                authRepository.resendConfirmation(email)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
             result.onSuccess {
                 _state.update { it.copy(resending = false, confirmationResent = true) }
             }.onFailure { error ->

@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.ui.semantics.Role
 import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayShapes
 import com.duoplay.app.core.theme.DuoPlaySpacing
@@ -75,6 +76,7 @@ import com.duoplay.app.domain.model.REASON_TREAT
 import com.duoplay.app.presentation.components.DarkCard
 import com.duoplay.app.presentation.components.GoldHeroCard
 import com.duoplay.app.presentation.components.IconChip
+import com.duoplay.app.presentation.components.LoadErrorBanner
 import com.duoplay.app.presentation.components.RefHeader
 import com.duoplay.app.presentation.viewmodel.HeartsViewModel
 import com.duoplay.app.presentation.viewmodel.HomeViewModel
@@ -189,6 +191,14 @@ fun HeartsScreen(
         }
         item {
             RewardsSwitcher(current = RewardsTab.HEARTS, onNavigate = onNavigate)
+        }
+        if (heartsState.loadError || homeState.loadError) {
+            item {
+                LoadErrorBanner(onRetry = {
+                    heartsViewModel.refresh()
+                    homeViewModel.refresh()
+                })
+            }
         }
         // Gold hero card: balance, shared-with pill, monthly sums.
         item {
@@ -319,7 +329,8 @@ fun HeartsScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.buttonFill,
                         modifier = Modifier
-                            .clickable { showAllActivity = !showAllActivity }
+                            .clickable(role = Role.Button) { showAllActivity = !showAllActivity }
+                            .heightIn(min = 48.dp)
                             .padding(DuoPlaySpacing.xs),
                     )
                 }

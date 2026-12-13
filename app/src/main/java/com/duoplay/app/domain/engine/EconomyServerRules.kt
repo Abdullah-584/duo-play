@@ -128,6 +128,86 @@ object EconomyServerRules {
         }
 
 
+    /**
+     * True when [date] may still be claimed on [todayUtc]: today, or
+     * yesterday as a midnight grace (a challenge finished just before
+     * UTC midnight and claimed just after). Anything older is a
+     * back-dated claim: the server functions historically accepted
+     * any non-future date, so each arbitrary past date was a fresh
+     * once-per-day ledger key and daily rewards could be farmed
+     * without limit (Phase 3, programme v2). The client refuses
+     * those dates before the rpc; migration_phase8 must enforce the
+     * same window server-side (p_date >= current_date - 1).
+     */
+    fun isClaimableDailyDate(date: String, todayUtc: String): Boolean {
+        val parsed = parseIsoDate(date) ?: return false
+        val today = parseIsoDate(todayUtc) ?: return false
+        return parsed == today || parsed == today.minusDays(1)
+    }
+
+    private fun parseIsoDate(date: String): java.time.LocalDate? =
+        try {
+            if (!date.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))) null
+            else java.time.LocalDate.parse(date)
+        } catch (e: java.time.format.DateTimeParseException) {
+            null
+        }
+
+    /**
+     * True when [kind] names a real daily item for [date]: the
+     * challenge, or one of the three tasks DailyChallengeEngine
+     * generates for that date ("task:daily-<date>-task-1..3"). The
+     * looser [isValidDailyKind] accepted any task id, so invented
+     * ids were each a fresh claim (and three invented ids unlocked
+     * the all-tasks bonus). Claim paths use this stricter check;
+     * migration_phase8 must enforce it server-side too.
+     */
+    fun isValidDailyKindForDate(kind: String, date: String): Boolean =
+        kind == "challenge" ||
+            kind.matches(Regex("task:daily-" + Regex.escape(date) + "-task-[123]"))
+
+    /**
+     * The daily XP amount both sides CAN derive (Phase 3 assessment,
+     * programme v2): FNV-1a 32-bit over a fixed ASCII string, mapped
+     * into the documented ranges. Unlike DailyChallengeEngine's
+     * current Kotlin-Random xpReward — whose seeded XorWow sequence
+     * (plus the task shuffle draws before the XP draws) Postgres
+     * cannot reproduce safely — this formula is a few lines of
+     * integer arithmetic in PL/pgSQL, so claim_daily can compute the
+     * amount itself and ignore/reject a client-sent value.
+     *
+     * NOT yet the live amount: DailyChallengeEngine still displays
+     * its Random xpReward, and the claim must bank what was
+     * displayed. Cutover needs the engine to use this function for
+     * xpReward and migration_phase8 to derive the same value in SQL
+     * in the same release; until then claims keep sending the
+     * engine amount and the server range/step-validates it.
+     * Returns null for a kind that is not a real item for [date].
+     */
+    fun derivedDailyXpAmount(kind: String, date: String): Int? {
+        if (!isValidDailyKindForDate(kind, date)) return null
+        return if (kind == "challenge") {
+            50 + (fnv1a32("duoplay:daily-xp:challenge:$date") % 11L).toInt() * 10
+        } else {
+            val index = kind.last().digitToInt()
+            50 + (fnv1a32("duoplay:daily-xp:task:$index:$date") % 6L).toInt() * 10
+        }
+    }
+
+    /** FNV-1a 32-bit of [text] (ASCII), returned unsigned in a Long. */
+    private fun fnv1a32(text: String): Long {
+        var hash = 2166136261L
+        for (ch in text) {
+            hash = hash xor ch.code.toLong()
+            hash = (hash * 16777619L) and 0xFFFFFFFFL
+        }
+        return hash
+    }
+
+    /** True when [xp] is an amount award_match_xp can pay (10/20/40). */
+    fun isValidMatchXp(xp: Int): Boolean =
+        xp == XP_MATCH_LOSS || xp == XP_MATCH_DRAW || xp == XP_MATCH_WIN
+
     /** Daily kinds the server accepts: "challenge" or "task:<id>". */
     fun isValidDailyKind(kind: String): Boolean =
         kind == "challenge" || (kind.startsWith("task:") && kind.removePrefix("task:").matches(Regex("[A-Za-z0-9_-]+")))

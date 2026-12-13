@@ -107,6 +107,24 @@ object Achievements {
         val daresCompleted: Int = 0,
     )
 
+    /**
+     * Daily-task claims in a hearts-ledger reason list. Server rows
+     * carry "daily_task:<id>:<date>"; offline rows written before
+     * Phase 3 (programme v2) carry the bare "daily_task". Counting
+     * only the bare reason — as StatsViewModel used to — made the
+     * task/challenge achievements permanently 0 in Supabase mode.
+     * The all-tasks bonus reason ("daily_all_tasks_bonus[:<date>]")
+     * is not a task claim and never counts here.
+     */
+    fun countDailyTaskClaims(reasons: List<String>): Int =
+        reasons.count { it == REASON_DAILY_TASK || it.startsWith("$REASON_DAILY_TASK:") }
+
+    /** Daily-challenge claims; same bare/server reason shapes as [countDailyTaskClaims]. */
+    fun countDailyChallengeClaims(reasons: List<String>): Int =
+        reasons.count {
+            it == REASON_DAILY_CHALLENGE || it.startsWith("$REASON_DAILY_CHALLENGE:")
+        }
+
     private fun progress(current: Int, target: Int): String =
         "${current.coerceIn(0, target)} of $target"
 

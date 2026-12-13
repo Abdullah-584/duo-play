@@ -103,9 +103,19 @@ class ReminderScheduler @Inject constructor(
         workManager().cancelUniqueWork(ReminderScheduling.DAILY_REMINDER_WORK_NAME)
     }
 
+    /**
+     * Cancels every note reminder, keeping the daily reminder
+     * (Phase 3 item 4): note-reminder notifications carry the note
+     * title/body, so they are user/pair data and must not fire
+     * after sign-out or unpair.
+     */
+    fun cancelNoteReminders() {
+        workManager().cancelAllWorkByTag(TAG_NOTE_REMINDERS)
+    }
+
     /** Cancels every reminder (note reminders + daily) — used when notifications are turned off. */
     fun cancelAllReminders() {
-        workManager().cancelAllWorkByTag(TAG_NOTE_REMINDERS)
+        cancelNoteReminders()
         cancelDailyReminder()
     }
 

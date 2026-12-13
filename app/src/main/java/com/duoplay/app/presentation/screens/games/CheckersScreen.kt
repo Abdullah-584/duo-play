@@ -7,15 +7,18 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -23,6 +26,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import com.duoplay.app.R
 import com.duoplay.app.presentation.components.DuoPlayMotion
 import com.duoplay.app.presentation.components.DarkBoardCard
 import com.duoplay.app.presentation.components.PlayerSide
@@ -31,6 +35,7 @@ import com.duoplay.app.presentation.components.rememberAnimationsEnabled
 import com.duoplay.app.presentation.components.rememberGatedHaptics
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.duoplay.app.core.util.GameBoardSnapshot
+import com.duoplay.app.core.util.rangeToApply
 import com.duoplay.app.domain.engine.CheckersEngine
 import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
@@ -56,6 +61,7 @@ fun CheckersScreen(
      */
     onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    val context = LocalContext.current
     val session = viewModel.session
     val engine = remember { CheckersEngine() }
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
@@ -93,8 +99,19 @@ fun CheckersScreen(
     // with the jumping piece, so the engine, not alternation, decides
     // whose turn it is).
     val onlineMoves by viewModel.onlineMoves.collectAsState()
+    val onlineIsMyTurn by viewModel.onlineIsMyTurn.collectAsState()
+    val onlineMatchId by viewModel.onlineMatchId.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
     val onlineSyncState by viewModel.onlineSyncState.collectAsState()
+
+    // Phase 2 input gate: online taps only once the match is READY
+    // (id known, initial moves applied, channel subscribed) and it
+    // is this device's turn. On one shared phone (online not
+    // configured) both players tap here, so the turn half is skipped
+    // and only READY gates. Local/bot modes are unaffected.
+    val onlineInputEnabled = effectiveMode != GameMode.ONLINE ||
+        (onlineConnection == OnlineConnectionState.READY &&
+            (!onlineConfigured || onlineIsMyTurn))
 
     fun onlineRecord(): MatchRecord = MatchRecord(
         id = UUID.randomUUID().toString(),
@@ -120,25 +137,36 @@ fun CheckersScreen(
         }
     }
 
-    // Replay every live move from a fresh game on each change, in
-    // sequence order. Each landing of a multi-jump chain arrives as its
-    // own move, so replaying in order replays the chain exactly.
-    // Re-applying a move onto the current state is NOT a no-op in every
-    // engine, so the whole ordered list is replayed from
-    // engine.newGame() instead. GameViewModel holds every accepted move
-    // in sequence order and resets the list on startOnlineMatch, so the
-    // replay is exact and also handles rejoining. The turn is published
-    // from the engine state after each replay, so a jump that can
-    // continue keeps the turn with the jumping player.
-    LaunchedEffect(onlineMoves) {
+    // Phase 2 incremental fold: fold only the new tail of the move
+    // list onto the already-folded board, kept separate from the
+    // displayed [state] (which already includes this device's
+    // optimistic move, arriving again in the list; re-applying is
+    // not a no-op in every engine). A range starting at 0 (first
+    // fold, rejoin, list reset) rebuilds from a fresh game, exactly
+    // as the old full replay did. The turn is published from the
+    // folded state on every run — including a no-op range — so the
+    // first composition and a late slot resolution still publish it.
+    var appliedOnlineCount by remember(onlineMatchId) { mutableIntStateOf(0) }
+    var foldedOnlineState by remember(onlineMatchId) { mutableStateOf(engine.newGame()) }
+    LaunchedEffect(onlineMoves, onlineSlot, onlineMatchId) {
         if (effectiveMode == GameMode.ONLINE) {
-            var next = engine.newGame()
-            for (move in onlineMoves) {
-                val parsed = engine.moveFromJson(move.moveJson) ?: continue
-                next = engine.applyMove(next, parsed)
+            val range = rangeToApply(appliedOnlineCount, onlineMoves.size)
+            if (range != null) {
+                var next = if (range.first == 0) engine.newGame() else foldedOnlineState
+                for (i in range) {
+                    val parsed = engine.moveFromJson(onlineMoves[i].moveJson) ?: continue
+                    next = engine.applyMove(next, parsed)
+                }
+                foldedOnlineState = next
+                appliedOnlineCount = onlineMoves.size
+                if (next != state) state = next
+            } else if (onlineMoves.isEmpty() && foldedOnlineState != state) {
+                // New match (incl. start-new from a resume offer):
+                // reset the display with the folded board even
+                // though no move has arrived yet.
+                state = foldedOnlineState
             }
-            if (next != state) state = next
-            viewModel.setOnlineTurn(next.currentPlayer == onlineSlot)
+            viewModel.setOnlineTurn(foldedOnlineState.currentPlayer == onlineSlot)
         }
     }
 
@@ -180,17 +208,17 @@ fun CheckersScreen(
     }
 
     val turnText = when {
-        gameOver && winner != null -> if (winner == PlayerId.ONE) "$nameOne wins" else "$nameTwo wins"
-        gameOver -> "Draw"
+        gameOver && winner != null -> if (winner == PlayerId.ONE) stringResource(R.string.games_player_wins, nameOne) else stringResource(R.string.games_player_wins, nameTwo)
+        gameOver -> stringResource(R.string.draw)
         effectiveMode == GameMode.ONLINE && onlineConfigured ->
             if (state.currentPlayer == onlineSlot) {
-                if (state.mustContinueFrom != null) "Your move - keep jumping with the same piece" else "Your move"
+                if (state.mustContinueFrom != null) stringResource(R.string.games_checkers_your_move_keep_jumping_with_the) else stringResource(R.string.games_your_move_text)
             } else {
-                "Waiting for your partner"
+                stringResource(R.string.games_waiting_for_partner_text)
             }
-        selected != null -> "Tap a highlighted square to move"
-        state.currentPlayer == PlayerId.ONE -> "$nameOne to move (square)"
-        else -> if (effectiveMode == GameMode.BOT) "Bot is thinking (round)" else "$nameTwo to move (round)"
+        selected != null -> stringResource(R.string.games_checkers_tap_a_highlighted_square_to_move)
+        state.currentPlayer == PlayerId.ONE -> stringResource(R.string.games_checkers_to_move_square, nameOne)
+        else -> if (effectiveMode == GameMode.BOT) stringResource(R.string.games_checkers_bot_is_thinking_round) else stringResource(R.string.games_checkers_to_move_round, nameTwo)
     }
 
     // Phase 6 board: the last move is the one newly filled cell on
@@ -219,7 +247,7 @@ fun CheckersScreen(
         recordError = recordError,
         onRetryRecord = { viewModel.retryRecordMatch() },
         onDismissRecordError = { viewModel.clearRecordError() },
-        title = "Checkers",
+        title = stringResource(R.string.games_checkers_checkers),
         scoreOne = scoreOne,
         scoreTwo = scoreTwo,
         turnText = turnText,
@@ -231,7 +259,7 @@ fun CheckersScreen(
         turnPlayerName = if (state.currentPlayer == PlayerId.ONE) {
             nameOne
         } else if (effectiveMode == GameMode.BOT) {
-            "Bot"
+            stringResource(R.string.bot)
         } else {
             nameTwo
         },
@@ -248,7 +276,8 @@ fun CheckersScreen(
         onHome = onExit,
         bestOf = session.bestOf,
         round = if (gameOver) null else scoreOne + scoreTwo + 1,
-        onlineConnection = onlineConnection,
+        viewModel = viewModel,
+        onRetryOnline = { startOnline() },
         onRefresh = { reset() },
         rematchEnabled = gameOver,
     ) {
@@ -266,17 +295,17 @@ fun CheckersScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                .pointerInput(state, selected, gameOver) {
+                .pointerInput(state, selected, gameOver, onlineInputEnabled, onlineSyncState) {
                     detectTapGestures { offset ->
                         if (gameOver) return@detectTapGestures
                         if (effectiveMode == GameMode.BOT && state.currentPlayer == PlayerId.TWO) return@detectTapGestures
-                        if (effectiveMode == GameMode.ONLINE && onlineConfigured) {
-                            // Two devices: only move on this device's turn,
-                            // judged by the engine (a multi-jump keeps the
-                            // turn), and never while a partner move is still
-                            // missing, or the boards diverge.
-                            if (state.currentPlayer != onlineSlot) return@detectTapGestures
-                            if (onlineSyncState.bufferedMoves.isNotEmpty()) return@detectTapGestures
+                        if (effectiveMode == GameMode.ONLINE) {
+                            // Only move once READY and on this device's
+                            // turn (published from the folded engine
+                            // state), and never while a partner move is
+                            // still missing, or the boards diverge.
+                            if (!onlineInputEnabled) return@detectTapGestures
+                            if (onlineConfigured && onlineSyncState.bufferedMoves.isNotEmpty()) return@detectTapGestures
                         }
                         val step = size.width / 8f
                         val col = (offset.x / step).toInt().coerceIn(0, 7)
@@ -424,7 +453,7 @@ fun CheckersScreen(
                     winner,
                     scoreOne,
                     scoreTwo,
-                    "Score: $nameOne $scoreOne - $scoreTwo $nameTwo.",
+                    context.getString(R.string.games_score_line, nameOne, scoreOne, scoreTwo, nameTwo),
                 )
             }
         }

@@ -7,20 +7,24 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import com.duoplay.app.R
 import com.duoplay.app.presentation.components.DuoPlayMotion
 import com.duoplay.app.presentation.components.PaperBoardCard
 import com.duoplay.app.presentation.components.markColorOn
@@ -29,6 +33,7 @@ import com.duoplay.app.presentation.components.rememberAnimationsEnabled
 import com.duoplay.app.presentation.components.rememberGatedHaptics
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.duoplay.app.core.util.GameBoardSnapshot
+import com.duoplay.app.core.util.rangeToApply
 import com.duoplay.app.domain.engine.GomokuEngine
 import com.duoplay.app.domain.engine.GomokuMove
 import com.duoplay.app.domain.model.GameMode
@@ -56,6 +61,7 @@ fun GomokuScreen(
      */
     onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    val context = LocalContext.current
     val session = viewModel.session
     val engine = remember { GomokuEngine() }
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
@@ -86,9 +92,19 @@ fun GomokuScreen(
     // Live online play (strict turn mode: turns alternate by sequence
     // parity, same as Tic Tac Toe — see README, "Live online play").
     val onlineMoves by viewModel.onlineMoves.collectAsState()
+    val onlineMatchId by viewModel.onlineMatchId.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
     val onlineIsMyTurn by viewModel.onlineIsMyTurn.collectAsState()
     val onlineSyncState by viewModel.onlineSyncState.collectAsState()
+
+    // Phase 2 input gate: online taps only once the match is READY
+    // (id known, initial moves applied, channel subscribed) and it
+    // is this device's turn. On one shared phone (online not
+    // configured) both players tap here, so the turn half is skipped
+    // and only READY gates. Local/bot modes are unaffected.
+    val onlineInputEnabled = effectiveMode != GameMode.ONLINE ||
+        (onlineConnection == OnlineConnectionState.READY &&
+            (!onlineConfigured || onlineIsMyTurn))
 
     fun onlineRecord(): MatchRecord = MatchRecord(
         id = UUID.randomUUID().toString(),
@@ -112,22 +128,33 @@ fun GomokuScreen(
         }
     }
 
-    // Apply every live move to the board, in sequence order. The whole
-    // ordered list is replayed from a fresh game on each change: the
-    // list holds every accepted move in sequence order, so the replay
-    // is exact, and it also handles rejoining a match the partner
-    // already started. (Re-applying a Gomoku move onto the current
-    // board would also be a no-op, since the cell is occupied, but
-    // replaying from a fresh game keeps the fold identical for both
-    // games and immune to any future engine change.)
-    LaunchedEffect(onlineMoves) {
+    // Phase 2 incremental fold: fold only the new tail of the move
+    // list onto the already-folded board, kept separate from the
+    // displayed [state] (which already includes this device's
+    // optimistic stone, arriving again in the list). A range
+    // starting at 0 (first fold, rejoin, list reset) rebuilds from
+    // a fresh game, exactly as the old full replay did.
+    var appliedOnlineCount by remember(onlineMatchId) { mutableIntStateOf(0) }
+    var foldedOnlineState by remember(onlineMatchId) { mutableStateOf(engine.newGame()) }
+    LaunchedEffect(onlineMoves, onlineMatchId) {
         if (effectiveMode == GameMode.ONLINE) {
-            var next = engine.newGame()
-            for (move in onlineMoves) {
-                val parsed = engine.moveFromJson(move.moveJson) ?: continue
-                next = engine.applyMove(next, parsed)
+            val range = rangeToApply(appliedOnlineCount, onlineMoves.size)
+            if (range != null) {
+                var next = if (range.first == 0) engine.newGame() else foldedOnlineState
+                for (i in range) {
+                    val parsed = engine.moveFromJson(onlineMoves[i].moveJson) ?: continue
+                    next = engine.applyMove(next, parsed)
+                }
+                foldedOnlineState = next
+                appliedOnlineCount = onlineMoves.size
+                if (next != state) state = next
+            } else if (onlineMoves.isEmpty() && foldedOnlineState != state) {
+                // New match (incl. start-new from a resume offer):
+                // the folded board was reset by the match-id key,
+                // so the display resets with it even though no
+                // move has arrived yet.
+                state = foldedOnlineState
             }
-            if (next != state) state = next
         }
     }
 
@@ -172,12 +199,12 @@ fun GomokuScreen(
     }
 
     val turnText = when {
-        gameOver && winner != null -> if (winner == PlayerId.ONE) "$nameOne wins" else "$nameTwo wins"
-        gameOver -> "Board full. Draw."
+        gameOver && winner != null -> if (winner == PlayerId.ONE) stringResource(R.string.games_player_wins, nameOne) else stringResource(R.string.games_player_wins, nameTwo)
+        gameOver -> stringResource(R.string.games_board_full_draw)
         effectiveMode == GameMode.ONLINE && onlineConfigured ->
-            if (onlineIsMyTurn) "Your move" else "Waiting for your partner"
-        state.currentPlayer == PlayerId.ONE -> "$nameOne to place (filled disc)"
-        else -> if (effectiveMode == GameMode.BOT) "Bot is thinking (ring)" else "$nameTwo to place (ring)"
+            if (onlineIsMyTurn) stringResource(R.string.games_your_move_text) else stringResource(R.string.games_waiting_for_partner_text)
+        state.currentPlayer == PlayerId.ONE -> stringResource(R.string.games_gomoku_to_place_filled_disc, nameOne)
+        else -> if (effectiveMode == GameMode.BOT) stringResource(R.string.games_gomoku_bot_is_thinking_ring) else stringResource(R.string.games_gomoku_to_place_ring, nameTwo)
     }
 
     // Phase 6 board: the last move (for the placement pop) is the
@@ -205,7 +232,7 @@ fun GomokuScreen(
         recordError = recordError,
         onRetryRecord = { viewModel.retryRecordMatch() },
         onDismissRecordError = { viewModel.clearRecordError() },
-        title = "Gomoku",
+        title = stringResource(R.string.games_gomoku_gomoku),
         scoreOne = scoreOne,
         scoreTwo = scoreTwo,
         turnText = turnText,
@@ -217,7 +244,7 @@ fun GomokuScreen(
         turnPlayerName = if (state.currentPlayer == PlayerId.ONE) {
             nameOne
         } else if (effectiveMode == GameMode.BOT) {
-            "Bot"
+            stringResource(R.string.bot)
         } else {
             nameTwo
         },
@@ -234,7 +261,8 @@ fun GomokuScreen(
         onHome = onExit,
         bestOf = session.bestOf,
         round = if (gameOver) null else scoreOne + scoreTwo + 1,
-        onlineConnection = onlineConnection,
+        viewModel = viewModel,
+        onRetryOnline = { viewModel.setOnlineTurnMode(false); viewModel.startOnlineMatch(onlineRecord()) },
         onRefresh = { reset() },
         rematchEnabled = gameOver,
     ) {
@@ -247,16 +275,17 @@ fun GomokuScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                .pointerInput(state, gameOver) {
+                .pointerInput(state, gameOver, onlineInputEnabled, onlineSyncState) {
                     detectTapGestures { offset ->
                         if (gameOver) return@detectTapGestures
                         if (effectiveMode == GameMode.BOT && state.currentPlayer == PlayerId.TWO) return@detectTapGestures
-                        if (effectiveMode == GameMode.ONLINE && onlineConfigured) {
-                            // Two devices: only move on this device's turn,
-                            // and never while a partner move is still missing
-                            // (a gap in the sequence), or the boards diverge.
-                            if (!onlineIsMyTurn) return@detectTapGestures
-                            if (onlineSyncState.bufferedMoves.isNotEmpty()) return@detectTapGestures
+                        if (effectiveMode == GameMode.ONLINE) {
+                            // Only move once READY and on this device's
+                            // turn, and never while a partner move is
+                            // still missing (a gap in the sequence), or
+                            // the boards diverge.
+                            if (!onlineInputEnabled) return@detectTapGestures
+                            if (onlineConfigured && onlineSyncState.bufferedMoves.isNotEmpty()) return@detectTapGestures
                         }
                         val step = size.width / 15f
                         val col = ((offset.x / step).toInt()).coerceIn(0, 14)
@@ -363,7 +392,7 @@ fun GomokuScreen(
                     winner,
                     scoreOne,
                     scoreTwo,
-                    "Score: $nameOne $scoreOne - $scoreTwo $nameTwo.",
+                    context.getString(R.string.games_score_line, nameOne, scoreOne, scoreTwo, nameTwo),
                 )
             }
         }

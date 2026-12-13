@@ -538,6 +538,20 @@ fun DuoPlayNavHost(
                     navController.navigate(DuoPlayRoute.Auth.route) {
                         popUpTo(navController.graph.startDestinationId) { inclusive = true }
                     }
+                    // Tab navigation saves each tab's back stack for
+                    // restoreState (MainActivity): that saved state
+                    // belongs to the signed-out user, so clear it or
+                    // the next account's first tab tap could restore
+                    // the previous user's screens (Phase 3 item 4).
+                    for (tabRoute in listOf(
+                        DuoPlayRoute.Home.route,
+                        DuoPlayRoute.Games.route,
+                        DuoPlayRoute.Notes.route,
+                        DuoPlayRoute.Challenges.route,
+                        DuoPlayRoute.Profile.route,
+                    )) {
+                        navController.clearBackStack(tabRoute)
+                    }
                 },
             )
         }

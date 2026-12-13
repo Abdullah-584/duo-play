@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DuoPlay — Privacy Policy</title>
+<meta name="description" content="Privacy policy for DuoPlay, the couples mini-games app. What data DuoPlay collects, why, and how to delete it.">
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 18px 56px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.6; font-size: 17px;
+    background: #fffaf7; color: #2b1a2e;
+  }
+  main { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 4px; }
+  h2 { font-size: 1.25rem; margin: 34px 0 8px; }
+  p, li { margin: 8px 0; }
+  ul { padding-left: 22px; }
+  .meta { color: #6d5a70; margin-top: 0; }
+  .summary {
+    background: #fff1e8; border: 1px solid #f3c9ae; border-radius: 12px;
+    padding: 14px 18px; margin: 20px 0;
+  }
+  a { color: #c2410c; }
+  footer { margin-top: 44px; padding-top: 16px; border-top: 1px solid #e8d8e2; color: #6d5a70; font-size: 0.95rem; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1d1220; color: #f3e9f5; }
+    .meta, footer { color: #bfa8c4; }
+    .summary { background: #2c1a26; border-color: #5b3a4a; }
+    a { color: #ffb37a; }
+    footer { border-top-color: #3d2a40; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>DuoPlay Privacy Policy</h1>
+  <p class="meta">Effective date: 13 December 2026</p>
+
+  <div class="summary">
+    <p><strong>The short version:</strong> DuoPlay is a mini-games app for two
+    people. It collects only what it needs to run your account, pair you with
+    your partner, sync your games, notes and chat between your two phones, and
+    keep score (hearts, XP, streaks). DuoPlay has <strong>no ads</strong>,
+    <strong>no analytics or crash-tracking software</strong>, and your data is
+    <strong>never sold</strong>. The only other person who can see your shared
+    DuoPlay content is the partner you pair with.</p>
+  </div>
+
+  <p>DuoPlay is developed by Muhammad Abdullah. If anything in this policy is
+  unclear, email <a href="mailto:chabdullah1472@gmail.com">chabdullah1472@gmail.com</a>.</p>
+
+  <h2>What DuoPlay collects</h2>
+
+  <p><strong>Your account.</strong> When you sign up, DuoPlay collects your
+  email address and password, the display name you choose, and avatar initials
+  derived from that name. Your account is given a random user ID. Sign-in is
+  by email and password only — there is no Google, Facebook or other social
+  sign-in. Your password is handled by our authentication provider (Supabase
+  Auth) in hashed form; we never see or store your plain-text password.</p>
+
+  <p><strong>Your pair.</strong> DuoPlay works by pairing two accounts. We
+  store the pair link between you and your partner, the invite code used to
+  create it, and whether the pair is active or archived (unpaired). While you
+  are using the app, your partner can see whether you are currently online;
+  this online status is shown live and is not kept as a history.</p>
+
+  <p><strong>Games and progress.</strong> For games you play, we store the
+  match (game type, mode, scores, winner, time played), the moves made in
+  online games (so both phones stay in sync), daily challenge progress, your
+  streak and any streak restores, and your rewards: hearts balance and
+  hearts history, XP and level and XP history, and themes you have unlocked.</p>
+
+  <p><strong>Things you write and send.</strong> Shared notes (title, text,
+  checklist items and an optional reminder time), chat messages and reactions
+  between you and your partner, and treats and dares you send or receive
+  (including any custom treat names or dare text you type).</p>
+
+  <p><strong>On your device.</strong> The app stores your settings, your
+  sign-in session, a local copy of your DuoPlay data, and your reminder
+  schedule on your phone. Reminders (note reminders and the daily play
+  reminder) are scheduled and shown <strong>locally on your device only</strong>
+  — DuoPlay has no push-notification server and does not collect a push token
+  or send notifications to your partner's phone.</p>
+
+  <p><strong>Permissions.</strong> DuoPlay asks only for internet access,
+  network state, vibration (for in-game feedback), and permission to show the
+  local reminders described above. It does not ask for your location, camera,
+  microphone, contacts or photos, and it does not collect them.</p>
+
+  <h2>Why we collect it</h2>
+  <ul>
+    <li>To create and secure your account and let you sign in.</li>
+    <li>To pair you with your partner and sync games, notes, chat, treats,
+    dares and streaks between your two devices in real time.</li>
+    <li>To keep score fairly: hearts, XP, levels, themes and streaks are
+    calculated and stored on the server so they cannot be duplicated or lost
+    when you change phones.</li>
+    <li>To show your game history, stats and achievements.</li>
+  </ul>
+  <p>That is all. DuoPlay does not use your data for advertising, profiling
+  or marketing, and does not build a profile of you for anyone else.</p>
+
+  <h2>Who can see your data</h2>
+  <ul>
+    <li><strong>Your paired partner</strong> can see your display name and
+    avatar initials, your shared games and scores, streak, notes, chat
+    messages, treats and dares, and whether you are online while using the
+    app. If you are not paired, nobody else sees your content. Database rules
+    (row-level security) restrict every record to the two members of its
+    pair.</li>
+    <li><strong>Supabase</strong> is our backend provider: it hosts the
+    database, authentication and real-time sync that DuoPlay runs on, and
+    processes your data only to provide that service to us. Data is encrypted
+    in transit (HTTPS).</li>
+    <li><strong>GitHub Pages</strong> hosts this page and the account-deletion
+    page. Visiting these pages is subject to GitHub's own privacy practices
+    (for example, GitHub may log your IP address).</li>
+  </ul>
+  <p>We do not sell your data, share it with advertisers, or share it with
+  anyone else, except if we are legally required to (for example, by a valid
+  court order).</p>
+
+  <h2>No ads, no analytics, no tracking</h2>
+  <p>DuoPlay contains no advertising software, no analytics software and no
+  crash-reporting software, and it does not use advertising IDs or track you
+  across other apps or websites.</p>
+
+  <h2>How long we keep it</h2>
+  <p>Your data is kept while your account exists, so your pair history,
+  streak and rewards are there when you come back. If you delete your
+  account, your data is deleted as described in the next section. If you
+  unpair, the pair is archived rather than deleted, so its history remains
+  unless the account itself is deleted. Copies in our provider's backups, if
+  any, are removed as those backups are overwritten in their normal cycle.</p>
+
+  <h2>Deleting your account and data</h2>
+  <p>You can delete your account at any time:</p>
+  <ul>
+    <li><strong>In the app:</strong> open DuoPlay, go to
+    <strong>Settings &rarr; Delete account</strong>, read the warning, and
+    type <strong>DELETE</strong> to confirm. Deletion is immediate.</li>
+    <li><strong>By email:</strong> write to
+    <a href="mailto:chabdullah1472@gmail.com">chabdullah1472@gmail.com</a>
+    from the email address you signed up with, with the subject
+    &ldquo;Delete my DuoPlay account&rdquo;. We will delete your account
+    within 30 days and reply to confirm.</li>
+  </ul>
+  <p>Deletion removes your profile, sign-in, hearts and XP history, themes,
+  treats and dares involving you, streak restores, and the notes and chat
+  messages you wrote. If your partner remains, the pair and your shared match
+  history stay visible to them with your identity removed (your name is gone
+  from those records). If you were the only member of your pair, the pair and
+  its history are deleted too. Full details are on the
+  <a href="account-deletion.html">account deletion page</a>.</p>
+
+  <h2>Your choices</h2>
+  <p>To ask what data we hold about you, correct it, or have it deleted,
+  email
+  <a href="mailto:chabdullah1472@gmail.com">chabdullah1472@gmail.com</a> from
+  your account email address and we will help. You can turn reminders off in
+  Settings at any time.</p>
+
+  <h2>Children</h2>
+  <p>DuoPlay is not directed at children under 13 (or under the age of digital
+  consent in your country), and children in that age group should not create
+  an account. If you believe a child has given us personal data, email us and
+  we will delete it.</p>
+
+  <h2>Where data is processed</h2>
+  <p>Our provider Supabase may store and process data on servers outside your
+  country. Wherever it is processed, it is protected as described in this
+  policy.</p>
+
+  <h2>Changes to this policy</h2>
+  <p>If DuoPlay's data use changes, we will update this page and change the
+  effective date above. For material changes we will also give notice in the
+  app where practical. Please check this page from time to time.</p>
+
+  <h2>Contact</h2>
+  <p>Questions about privacy in DuoPlay:
+  <a href="mailto:chabdullah1472@gmail.com">chabdullah1472@gmail.com</a>.</p>
+
+  <footer>
+    DuoPlay &middot; <a href="account-deletion.html">Delete your account</a>
+  </footer>
+</main>
+</body>
+</html>

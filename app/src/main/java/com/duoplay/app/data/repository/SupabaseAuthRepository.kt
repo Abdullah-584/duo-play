@@ -16,7 +16,9 @@ import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.buildJsonObject
@@ -81,7 +83,16 @@ class SupabaseAuthRepository @Inject constructor() : AuthRepository {
             emit(AuthSessionState.SignedOut)
             return@flow
         }
-        supabase.auth.awaitInitialization()
+        try {
+            supabase.auth.awaitInitialization()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Saved-session load failed: signed out, not a crash or
+            // an endless loading screen (see the catch below).
+            emit(AuthSessionState.SignedOut)
+            return@flow
+        }
         supabase.auth.sessionStatus.map { status ->
             when (status) {
                 is SessionStatus.Authenticated -> {
@@ -94,6 +105,16 @@ class SupabaseAuthRepository @Inject constructor() : AuthRepository {
                 SessionStatus.Initializing -> AuthSessionState.Loading
                 else -> AuthSessionState.SignedOut // NotAuthenticated, RefreshFailure
             }
+        }.catch { e ->
+            // A profile fetch/create failure inside the map above
+            // (network, RLS) must not crash the collectors
+            // (MainActivity routing, AuthViewModel) or leave the app
+            // on the loading screen forever: report SignedOut so the
+            // user lands on the auth screen and can sign in again,
+            // which re-runs the profile fetch. Cancellation is not
+            // a failure and still propagates.
+            if (e is CancellationException) throw e
+            emit(AuthSessionState.SignedOut)
         }.collect { emit(it) }
     }
 
@@ -185,6 +206,15 @@ class SupabaseAuthRepository @Inject constructor() : AuthRepository {
             supabase.auth.resendEmail(OtpType.Email.SIGNUP, email.trim())
         }
 
+    /**
+     * Signs the Supabase session out and drops the cached client.
+     * Local user data (preferences, Room cache, note reminders,
+     * pending invite link) is cleared by SettingsViewModel, which
+     * owns those collaborators — this repository is constructed
+     * without them (see AppModule) and must not grow a second,
+     * partial cleanup. The one caller is
+     * SettingsViewModel.signOut / deleteAccount.
+     */
     override suspend fun signOut() {
         runCatching { client()?.auth?.signOut() }
         // signOut() already clears the stored session; dropping the

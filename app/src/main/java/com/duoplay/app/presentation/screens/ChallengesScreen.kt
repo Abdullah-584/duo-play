@@ -66,6 +66,7 @@ import com.duoplay.app.domain.model.REASON_DAILY_CHALLENGE
 import com.duoplay.app.domain.model.REASON_DAILY_TASK
 import com.duoplay.app.presentation.components.DarkCard
 import com.duoplay.app.presentation.components.HeartsPill
+import com.duoplay.app.presentation.components.LoadErrorBanner
 import com.duoplay.app.presentation.components.IconChip
 import com.duoplay.app.presentation.components.RefHeader
 import com.duoplay.app.presentation.viewmodel.HeartsViewModel
@@ -140,13 +141,14 @@ internal fun RewardsSwitcher(
 }
 
 /** Real time until the daily content resets (UTC midnight — see DateUtils). */
+@Composable
 private fun resetInText(): String {
     val now = Instant.now().atZone(ZoneOffset.UTC)
     val nextMidnight = now.toLocalDate().plusDays(1).atStartOfDay(ZoneOffset.UTC)
     val minutes = ChronoUnit.MINUTES.between(now, nextMidnight).coerceAtLeast(0)
     val hours = minutes / 60
     val mins = minutes % 60
-    return if (hours > 0) "${hours}H ${mins}M" else "${mins}M"
+    return if (hours > 0) stringResource(R.string.rewards_challenges_h_m, hours, mins) else stringResource(R.string.rewards_challenges_m, mins)
 }
 
 /** UTC calendar date (yyyy-MM-dd) of a ledger timestamp, or "" when unset. */
@@ -249,6 +251,16 @@ fun ChallengesScreen(
         item {
             RewardsSwitcher(current = RewardsTab.CHALLENGES, onNavigate = onNavigate)
         }
+        // Challenge/tasks come from HomeViewModel: its failure must
+        // banner too, not just the hearts ledger's.
+        if (heartsState.loadError || homeState.loadError) {
+            item {
+                LoadErrorBanner(onRetry = {
+                    heartsViewModel.refresh()
+                    homeViewModel.refresh()
+                })
+            }
+        }
         heartsState.message?.let { message ->
             item {
                 DarkCard {
@@ -284,7 +296,7 @@ fun ChallengesScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "$doneCount of ${tasks.size.coerceAtLeast(3)}",
+                                text = stringResource(R.string.redesign_profile_achievements_of, doneCount, tasks.size.coerceAtLeast(3)),
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = colors.ink,
                             )
@@ -296,12 +308,13 @@ fun ChallengesScreen(
                         }
                         // Gold ring with the real completion %.
                         val percent = (completedFraction * 100).toInt()
+                        val percentDescription = stringResource(
+                            R.string.rewards_challenges_percent_complete, percent,
+                        )
                         Box(
                             modifier = Modifier
                                 .size(72.dp)
-                                .semantics {
-                                    contentDescription = "$percent percent complete"
-                                },
+                                .semantics { contentDescription = percentDescription },
                             contentAlignment = Alignment.Center,
                         ) {
                             Canvas(modifier = Modifier.size(72.dp)) {

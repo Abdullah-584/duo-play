@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.ui.semantics.Role
 import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayShapes
 import com.duoplay.app.core.theme.DuoPlayThemeTokens
@@ -79,6 +80,7 @@ import com.duoplay.app.domain.model.ChecklistItem
 import com.duoplay.app.domain.model.Note
 import com.duoplay.app.presentation.components.ChipRow
 import com.duoplay.app.presentation.components.IconChip
+import com.duoplay.app.presentation.components.LoadErrorBanner
 import com.duoplay.app.presentation.components.NotificationPermissionDialogs
 import com.duoplay.app.presentation.components.PrimaryButton
 import com.duoplay.app.presentation.components.RefHeader
@@ -304,6 +306,11 @@ fun NotesScreen(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (state.loadError) {
+                        item {
+                            LoadErrorBanner(onRetry = { viewModel.refresh() })
+                        }
+                    }
                     if (state.error != null) {
                         item {
                             NoteErrorBanner(
@@ -428,7 +435,11 @@ private fun NotesCircleButton(
         modifier = Modifier
             .size(48.dp)
             .border(1.dp, colors.line, CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(
+                onClickLabel = contentDescription,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = contentDescription, tint = colors.ink)
@@ -869,7 +880,7 @@ private fun NoteEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (note == null) "New note" else "Edit note") },
+        title = { Text(if (note == null) stringResource(R.string.new_note) else stringResource(R.string.edit_note)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(

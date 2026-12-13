@@ -9,11 +9,13 @@ import com.duoplay.app.core.util.resolvePlayerNames
 import com.duoplay.app.domain.engine.ApplyMoveResult
 import com.duoplay.app.domain.engine.EconomyServerRules
 import com.duoplay.app.domain.engine.HeartsEngine
+import com.duoplay.app.domain.engine.MoveOutbox
 import com.duoplay.app.domain.engine.MoveRejectReason
 import com.duoplay.app.domain.engine.OnlineMatchRecorder
 import com.duoplay.app.domain.engine.OnlineMatchSync
 import com.duoplay.app.domain.engine.OnlineMatchSyncState
 import com.duoplay.app.domain.engine.OnlinePlayerSlots
+import com.duoplay.app.domain.engine.ServerClock
 import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameSession
 import com.duoplay.app.domain.model.GameType
@@ -33,23 +35,43 @@ import com.duoplay.app.domain.repository.StreakRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import kotlin.random.Random
 import javax.inject.Inject
 
 /**
- * Connection state of the live online match. OFFLINE means no online
- * match is active; WAITING means the match was created and no partner
- * move has arrived yet; CONNECTED means at least one partner move has
- * been applied; ERROR means creating or sending a move failed (for
- * example Supabase is unreachable).
+ * Connection state of the live online match (Phase 2 realtime
+ * reliability). OFFLINE: no online match is active. CONNECTING:
+ * startOnlineMatch was called but the match id / initial moves /
+ * channel subscribe are not all done — input blocked. READY: match id
+ * known, initial moves applied, channel subscribed (or the poll
+ * backfill is succeeding) — input allowed when it is my turn.
+ * RECONNECTING: was READY, then the channel dropped or the
+ * poll/backfill/send started failing — input blocked for new moves,
+ * the outbox still holds already-made moves; returns to READY on
+ * re-subscribe + backfill or a successful poll. ERROR: creating the
+ * match failed, there is no pair, or the subscribe timed out — input
+ * blocked, retry affordance.
  */
-enum class OnlineConnectionState { OFFLINE, WAITING, CONNECTED, ERROR }
+enum class OnlineConnectionState { OFFLINE, CONNECTING, READY, RECONNECTING, ERROR }
+
+/**
+ * A resumed in-progress match awaiting the player's choice (Phase 2
+ * item 4): [moveCount] moves were already played. The scaffold shows
+ * "Resume game in progress? (N moves played)" with Resume
+ * ([GameViewModel.acceptResume]) and Start new
+ * ([GameViewModel.startNewFromResume]).
+ */
+data class ResumeOffer(val moveCount: Int)
 
 /**
  * Generic game view model. Holds the [GameSession] built from the navigation
@@ -130,6 +152,15 @@ class GameViewModel @Inject constructor(
          * row.
          */
         private const val KEY_LAST_ONLINE_MATCH_ID = "duoplay_last_online_match_id"
+        /**
+         * SavedStateHandle key: the match-record id for the game
+         * being recorded. Generated once per finished game and kept
+         * across retryRecordMatch (Phase 3, programme v2): a fresh
+         * UUID per attempt meant a retry after a write that had
+         * actually landed inserted a second match row and paid its
+         * hearts/XP again. Cleared by resetRecorded for the rematch.
+         */
+        private const val KEY_PENDING_RECORD_ID = "duoplay_pending_record_id"
     }
 
     private val _onlineConfigured = MutableStateFlow(false)
@@ -195,8 +226,14 @@ class GameViewModel @Inject constructor(
     private val _onlineMatchIdFlow = MutableStateFlow<String?>(null)
     val onlineMatchId: StateFlow<String?> = _onlineMatchIdFlow.asStateFlow()
 
-    /** True when this device is to move in the active online match. */
-    private val _onlineIsMyTurn = MutableStateFlow(true)
+    /**
+     * True when this device is to move in the active online match.
+     * Defaults false and stopOnlineMatch resets it to false: before
+     * the match is READY it is never this device's turn, whatever the
+     * parity would say (the old default-true let taps through while
+     * the match was still loading and the boards diverged).
+     */
+    private val _onlineIsMyTurn = MutableStateFlow(false)
     val onlineIsMyTurn: StateFlow<Boolean> = _onlineIsMyTurn.asStateFlow()
 
     /**
@@ -211,6 +248,29 @@ class GameViewModel @Inject constructor(
 
     /** Backing flag for [onlineFlexibleTurn]; read on the caller's thread. */
     private var onlineFlexibleTurnMode: Boolean = false
+
+    /**
+     * Moves drawn locally but not yet accepted by the server: the
+     * outbox queue plus any moves made before the match id existed.
+     * The scaffold shows a "Not sent yet…" indicator while this is
+     * above zero. Moves are never silently dropped — see
+     * [sendOnlineMove].
+     */
+    private val _pendingMoveCount = MutableStateFlow(0)
+    val pendingMoveCount: StateFlow<Int> = _pendingMoveCount.asStateFlow()
+
+    /** Set when a resumed match with moves is rejoined; see [ResumeOffer]. */
+    private val _resumeOffer = MutableStateFlow<ResumeOffer?>(null)
+    val resumeOffer: StateFlow<ResumeOffer?> = _resumeOffer.asStateFlow()
+
+    /**
+     * True while the partner is present in this match's presence
+     * channel (in the game screen, not just in the app). False until
+     * presence data arrives and whenever no online match is active.
+     * On one shared phone (local repository) it is true.
+     */
+    private val _partnerInGame = MutableStateFlow(false)
+    val partnerInGame: StateFlow<Boolean> = _partnerInGame.asStateFlow()
 
     /** Display names for the two slots, resolved from the profile + pair (see resolvePlayerNames). */
     private val _playerOneName = MutableStateFlow("Player One")
@@ -245,7 +305,53 @@ class GameViewModel @Inject constructor(
     private var onlinePlayerOneId: String = ""
     private var onlinePlayerTwoId: String = ""
     private var onlineCollectJob: Job? = null
+    private var onlinePollJob: Job? = null
+    private var onlinePresenceJob: Job? = null
+    private var outboxRetryJob: Job? = null
 
+    /**
+     * The in-flight recordMatch write (Phase 2 item 5).
+     * [startOnlineMatch] joins it before creating a rematch match, so
+     * the finish of the old game always lands before the new match is
+     * created (the old slot-one-only write could be dropped when slot
+     * two rematched first).
+     */
+    private var pendingFinish: Job? = null
+
+    /** Unsent moves for the active match, FIFO with backoff. Survives
+     * stopOnlineMatch so rejoining the same match still delivers a
+     * move drawn before leaving; pruned to the new match on start. */
+    private val moveOutbox = MoveOutbox()
+
+    /** Wakes the outbox retry loop out of its backoff sleep on a
+     * flush trigger (READY / foreground / network return). */
+    private val outboxWake = Channel<Unit>(Channel.CONFLATED)
+
+    /** One move drawn before the match id existed. */
+    private data class PendingPreMatchMove(
+        val moveJson: String,
+        val sequence: Int,
+        val playerSlot: PlayerId?,
+    )
+
+    /** Moves drawn while CONNECTING (no match id yet), flushed on READY. */
+    private val pendingPreMatchMoves = mutableListOf<PendingPreMatchMove>()
+
+    /** Template of the last startOnlineMatch call, for startNewFromResume. */
+    private var lastOnlineRecord: MatchRecord? = null
+
+    /** Bumped on every start/stop so callbacks and jobs from a
+     * superseded match can never touch the current match's state. */
+    private var onlineGeneration: Int = 0
+
+    /** Consecutive poll/backfill failures; RECONNECTING after 2. */
+    private var consecutivePollFailures: Int = 0
+
+    /** Scaffold lifecycle: polling pauses while backgrounded. */
+    private var isForeground: Boolean = true
+
+    /** Server-corrected clock for online timers; see [serverNowMs]. */
+    private val serverClock = ServerClock()
     init {
         // Rotation / process-death restore (Phase 4 item 9): a game
         // recorded before the process died stays recorded, so a
@@ -267,6 +373,7 @@ class GameViewModel @Inject constructor(
     fun resetRecorded() {
         _recorded.value = false
         savedStateHandle[KEY_RECORDED] = false
+        savedStateHandle.remove<String>(KEY_PENDING_RECORD_ID)
         _recordError.value = null
         _lastMatchXpGained.value = null
     }
@@ -353,17 +460,22 @@ class GameViewModel @Inject constructor(
     }
 
     /**
-     * Starts an online match: asks the server for the match id — the
+     * Starts an online match: asks the server for the match — the
      * single active match for this pair+game, the same id on both
-     * phones — then rebuilds the sync state from any moves already
-     * stored for this match and subscribes to the partner's moves.
-     * [record] is only a template (pair id, game type, mode); its
-     * client-generated id is ignored. Any previous online match is
-     * stopped first, and its end is AWAITED before the new match is
-     * created: the server returns the existing active match for
-     * (pair, game), so creating first would rejoin the old match
-     * instead of starting a fresh rematch. The finished result is
-     * written into this same row by [recordMatch] when the game ends.
+     * phones — then subscribes to the partner's moves. [record] is
+     * only a template (pair id, game type, mode); its client-generated
+     * id is ignored. The connection state is CONNECTING from this call
+     * until the repository reports the initial moves applied and the
+     * channel subscribed, then READY. When the server rejoins an
+     * in-progress match with moves, [resumeOffer] is set so the
+     * player can resume or start new. The finished result is written
+     * into this same row by [recordMatch] when the game ends.
+     *
+     * Any previous online match is stopped first (unsubscribe only —
+     * leaving no longer abandons the match for the partner), and a
+     * still-running [recordMatch] finish is AWAITED before the new
+     * match is created, so a rematch can never race the old game's
+     * result write.
      *
      * Refuses to start when Supabase is configured but there is no
      * pair or no profile: an online match needs real ids, and starting
@@ -374,21 +486,49 @@ class GameViewModel @Inject constructor(
      * repository), so no refusal applies there.
      */
     fun startOnlineMatch(record: MatchRecord) {
+        startOnlineMatchInternal(record, startNew = false)
+    }
+
+    /** Resume half of the resume offer: keep the rejoined match. */
+    fun acceptResume() {
+        _resumeOffer.value = null
+    }
+
+    /**
+     * Start-new half of the resume offer: abandons the resumed match
+     * server-side (start_new_match) and restarts with a fresh match,
+     * resetting sync/moves. The screen must also reset its board —
+     * [onlineMatchId] changes, which is its signal.
+     */
+    fun startNewFromResume() {
+        _resumeOffer.value = null
+        val record = lastOnlineRecord ?: return
+        startOnlineMatchInternal(record, startNew = true)
+    }
+
+    private fun startOnlineMatchInternal(record: MatchRecord, startNew: Boolean) {
         // stopOnlineMatch resets the turn mode, so preserve the mode the
         // screen selected with setOnlineTurnMode before this call.
         val flexible = onlineFlexibleTurnMode
-        val previousId = activeOnlineMatchId
+        lastOnlineRecord = record
+        // Moves drawn during CONNECTING (no match id yet) belong to
+        // this attempt: keep them across the internal stop so a
+        // retry-start cannot silently drop a drawn move. They flush
+        // on READY; a plain stopOnlineMatch (leaving) clears them.
+        val pendingBeforeStop = pendingPreMatchMoves.toList()
         stopOnlineMatch()
+        pendingPreMatchMoves.addAll(pendingBeforeStop)
+        refreshPendingMoveCount()
         onlineFlexibleTurnMode = flexible
         _onlineFlexibleTurn.value = flexible
+        val generation = ++onlineGeneration
+        _onlineConnection.value = OnlineConnectionState.CONNECTING
+        _onlineIsMyTurn.value = false
         viewModelScope.launch {
-            // End the previous match BEFORE creating the new one, and
-            // await it (see the KDoc above). stopOnlineMatch already
-            // fired the end fire-and-forget; end_match is a no-op on a
-            // finished/abandoned match, so the double end is harmless.
-            if (previousId != null) {
-                liveMatchRepository.endOnlineMatch(previousId)
-            }
+            // A rematch must not create the new match before the old
+            // game's finish lands (Phase 2 item 5).
+            pendingFinish?.join()
+            if (generation != onlineGeneration) return@launch
             val pair = pairingRepository.myPair()
             // An archived pair counts as unpaired for new games (see
             // PairingRepository.unpair): no new online match may start
@@ -396,6 +536,7 @@ class GameViewModel @Inject constructor(
             // that is the history screens' job, not this one.
             val activePair = pair?.takeIf { it.archivedAtEpochMs == null }
             val profile = authRepository.currentProfile()
+            if (generation != onlineGeneration) return@launch
             if (authRepository.isConfigured() && (activePair == null || profile == null)) {
                 _onlineConnection.value = OnlineConnectionState.ERROR
                 return@launch
@@ -414,11 +555,17 @@ class GameViewModel @Inject constructor(
             val effectiveRecord = record.copy(pairId = onlinePairId, mode = GameMode.ONLINE)
             // The server owns the match id now. This is the id moves,
             // the seed and the result all use — never record.id.
-            val serverMatchId = liveMatchRepository.createOnlineMatch(effectiveRecord).getOrNull()
-            if (serverMatchId == null) {
+            val info = if (startNew) {
+                liveMatchRepository.startNewOnlineMatch(effectiveRecord).getOrNull()
+            } else {
+                liveMatchRepository.createOnlineMatch(effectiveRecord).getOrNull()
+            }
+            if (generation != onlineGeneration) return@launch
+            if (info == null) {
                 _onlineConnection.value = OnlineConnectionState.ERROR
                 return@launch
             }
+            val serverMatchId = info.matchId
             activeOnlineMatchId = serverMatchId
             lastOnlineMatchId = serverMatchId
             savedStateHandle[KEY_LAST_ONLINE_MATCH_ID] = serverMatchId
@@ -426,24 +573,53 @@ class GameViewModel @Inject constructor(
             _onlineSyncState.value = OnlineMatchSyncState()
             _onlineMoves.value = emptyList()
             _incomingMove.value = null
-            _onlineConnection.value = OnlineConnectionState.WAITING
-            refreshOnlineTurn()
-            for (move in liveMatchRepository.movesFor(serverMatchId)) {
-                applyRemoteMove(move)
+            _resumeOffer.value = if (info.resumed && info.moveCount > 0) {
+                ResumeOffer(info.moveCount)
+            } else {
+                null
             }
+            // A move queued for a different (finished/abandoned) match
+            // can never land there and would block this match's moves
+            // as outbox head; moves queued for THIS match (drawn
+            // before leaving, then rejoined) are kept and flushed.
+            moveOutbox.retainOnlyMatch(serverMatchId)
+            refreshPendingMoveCount()
+            consecutivePollFailures = 0
+            refreshOnlineTurn()
+            fetchServerClock()
             onlineCollectJob = viewModelScope.launch {
+                var everReady = false
                 try {
-                    liveMatchRepository.observeMoves(serverMatchId).collect { move ->
-                        applyRemoteMove(move)
+                    liveMatchRepository.observeMoves(
+                        serverMatchId,
+                        onSubscribed = {
+                            if (generation == onlineGeneration) {
+                                everReady = true
+                                _onlineConnection.value = OnlineConnectionState.READY
+                                flushPendingPreMatchMoves()
+                                flushOutbox(force = true)
+                            }
+                        },
+                        onDisconnected = {
+                            if (generation == onlineGeneration &&
+                                _onlineConnection.value == OnlineConnectionState.READY
+                            ) {
+                                _onlineConnection.value = OnlineConnectionState.RECONNECTING
+                            }
+                        },
+                    ).collect { move ->
+                        if (generation == onlineGeneration) applyRemoteMove(move)
                     }
                     // The live feed ended without an error while the
-                    // match is still active: the screen must not sit
-                    // in WAITING forever, so surface it as ERROR. Only
-                    // when this job is still the active one — a
-                    // rematch replaces it, and a superseded job must
-                    // not overwrite the new match's state.
-                    if (coroutineContext[Job] == onlineCollectJob) {
-                        _onlineConnection.value = OnlineConnectionState.ERROR
+                    // match is still active. Before READY that is a
+                    // failed start (ERROR); after READY the poll keeps
+                    // repairing, so it is RECONNECTING, not a dead end.
+                    if (generation == onlineGeneration) {
+                        _onlineConnection.value = if (everReady) {
+                            OnlineConnectionState.RECONNECTING
+                        } else {
+                            OnlineConnectionState.ERROR
+                        }
                     }
                 } catch (e: CancellationException) {
                     // The match was stopped (stopOnlineMatch cancels
@@ -452,32 +628,226 @@ class GameViewModel @Inject constructor(
                     // (OFFLINE) stands.
                     throw e
                 } catch (e: Exception) {
-                    // Subscribe failure, channel error or a collect
-                    // failure from the repository (see
-                    // SupabaseLiveMatchRepository.observeMoves): the
-                    // partner's moves will not arrive, so say so
-                    // instead of silently showing WAITING. Same
-                    // still-active-job guard as above.
-                    if (coroutineContext[Job] == onlineCollectJob) {
-                        _onlineConnection.value = OnlineConnectionState.ERROR
+                    // Subscribe failure / timeout / initial-read failure
+                    // from the repository. Same everReady split as
+                    // above; the generation guard keeps a superseded
+                    // job from overwriting the new match's state.
+                    if (generation == onlineGeneration) {
+                        _onlineConnection.value = if (everReady) {
+                            OnlineConnectionState.RECONNECTING
+                        } else {
+                            OnlineConnectionState.ERROR
+                        }
                     }
                 }
+            }
+            val partnerId = OnlinePlayerSlots.otherPlayerId(
+                myOnlinePlayerId, onlinePlayerOneId, onlinePlayerTwoId,
+            )
+            onlinePresenceJob = viewModelScope.launch {
+                try {
+                    liveMatchRepository.observeMatchPresence(serverMatchId, partnerId)
+                        .collect { present ->
+                            if (generation == onlineGeneration) {
+                                _partnerInGame.value = present
+                            }
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Presence is advisory ("Partner is here"); a failed
+                    // presence channel must not break the match.
+                    if (generation == onlineGeneration) _partnerInGame.value = false
+                }
+            }
+            onlinePollJob = viewModelScope.launch { pollLoop(generation, serverMatchId) }
+        }
+    }
+
+    /**
+     * Poll/backfill loop (Phase 2 item 7): every 4s ± 1s jitter while
+     * the match is active, but only when a partner move is actually
+     * expected — strict mode while it is not my turn, flexible mode
+     * always while READY/RECONNECTING — or while a sequence gap is
+     * buffered. A missed realtime event while the socket stays up is
+     * repaired here instead of never. Two consecutive failures flip
+     * READY to RECONNECTING; a success flips back. Pauses while
+     * backgrounded (see [setForeground]).
+     */
+    private suspend fun pollLoop(generation: Int, matchId: String) {
+        while (generation == onlineGeneration) {
+            delay(3_000L + Random.nextLong(2_000L))
+            if (generation != onlineGeneration) return
+            if (!isForeground) continue
+            val connection = _onlineConnection.value
+            if (connection != OnlineConnectionState.READY &&
+                connection != OnlineConnectionState.RECONNECTING
+            ) {
+                continue
+            }
+            val gapBuffered = _onlineSyncState.value.bufferedMoves.isNotEmpty()
+            val waitingForPartner = onlineFlexibleTurnMode || !_onlineIsMyTurn.value
+            if (!gapBuffered && !waitingForPartner) continue
+            backfill(generation, matchId)
+        }
+    }
+
+    /**
+     * One range backfill: moves after the last applied sequence,
+     * fed through [applyRemoteMove] (dedupe/order live there).
+     * Shared by the poll loop, foreground return and network return.
+     */
+    private suspend fun backfill(generation: Int, matchId: String) {
+        val afterSequence = _onlineSyncState.value.expectedSequence - 1
+        val result = liveMatchRepository.movesSince(matchId, afterSequence)
+        if (generation != onlineGeneration) return
+        result.onSuccess { moves ->
+            consecutivePollFailures = 0
+            for (move in moves) applyRemoteMove(move)
+            if (_onlineConnection.value == OnlineConnectionState.RECONNECTING) {
+                _onlineConnection.value = OnlineConnectionState.READY
+            }
+        }.onFailure {
+            consecutivePollFailures += 1
+            if (consecutivePollFailures >= 2 &&
+                _onlineConnection.value == OnlineConnectionState.READY
+            ) {
+                _onlineConnection.value = OnlineConnectionState.RECONNECTING
             }
         }
     }
 
     /**
-     * Stops the active online match and ends it in the repository
-     * (best-effort: the server flips it to 'abandoned' unless it is
-     * already finished). Safe to call when no online match is active.
-     * The server id is cleared here; [lastOnlineMatchId] is kept so a
-     * game that ends after leaving online mode still updates its start
-     * row instead of inserting a second row.
+     * Scaffold lifecycle hook (Phase 2 item 7): returning to the
+     * foreground backfills immediately and flushes the outbox instead
+     * of waiting for the next poll tick or backoff expiry.
+     */
+    fun setForeground(foreground: Boolean) {
+        isForeground = foreground
+        if (foreground) {
+            val matchId = activeOnlineMatchId ?: return
+            val generation = onlineGeneration
+            viewModelScope.launch { backfill(generation, matchId) }
+            flushOutbox(force = true)
+        }
+    }
+
+    /**
+     * Connectivity hook (Phase 2 item 7): the scaffold's
+     * ConnectivityManager callback calls this when a network returns;
+     * backfill + outbox flush run immediately.
+     */
+    fun onNetworkAvailable() {
+        val matchId = activeOnlineMatchId ?: return
+        val generation = onlineGeneration
+        viewModelScope.launch { backfill(generation, matchId) }
+        flushOutbox(force = true)
+    }
+
+    /** Fetches server time once per match start for [serverNowMs]. */
+    private fun fetchServerClock() {
+        viewModelScope.launch {
+            val sentAtMs = System.currentTimeMillis()
+            liveMatchRepository.serverTimeMs().onSuccess { serverMs ->
+                serverClock.update(serverMs, sentAtMs, System.currentTimeMillis())
+            }
+        }
+    }
+
+    /**
+     * Server-corrected epoch ms for online timers (Phase 2 item 9):
+     * the device clock plus the offset measured at match start.
+     * Before the fetch lands (or offline, where the local repository
+     * answers with the device clock) this is the device clock.
+     */
+    fun serverNowMs(): Long = serverClock.nowMs(System.currentTimeMillis())
+
+    private fun refreshPendingMoveCount() {
+        _pendingMoveCount.value = moveOutbox.pendingCount + pendingPreMatchMoves.size
+    }
+
+    /** Flush trigger: make the head due now (when [force]) and ensure
+     * the retry loop is running; wakes it if it is sleeping. */
+    private fun flushOutbox(force: Boolean = false) {
+        if (force) moveOutbox.makeHeadDueNow()
+        outboxWake.trySend(Unit)
+        if (outboxRetryJob?.isActive == true) return
+        if (moveOutbox.isEmpty) return
+        outboxRetryJob = viewModelScope.launch { outboxLoop() }
+    }
+
+    /**
+     * Outbox retry loop (Phase 2 item 2): sends the head move, and
+     * only the head, until the queue drains. A failure records the
+     * backoff (1s/2s/5s cap), flips READY to RECONNECTING, and sleeps
+     * until the head is due or a flush trigger wakes it. A success —
+     * including the server's 'duplicate' answer, which the repository
+     * already maps to success — removes the head and flips
+     * RECONNECTING back to READY. The loop ends when the queue is
+     * empty; the next enqueue starts it again.
+     */
+    private suspend fun outboxLoop() {
+        while (!moveOutbox.isEmpty) {
+            val head = moveOutbox.peek() ?: continue
+            val waitMs = (moveOutbox.nextRetryAtMs() ?: 0L) - System.currentTimeMillis()
+            if (waitMs > 0) {
+                withTimeoutOrNull(waitMs) { outboxWake.receive() }
+                continue
+            }
+            val result = liveMatchRepository.sendMove(head)
+            if (result.isSuccess) {
+                moveOutbox.markSent(head.id)
+                refreshPendingMoveCount()
+                if (activeOnlineMatchId != null &&
+                    _onlineConnection.value == OnlineConnectionState.RECONNECTING
+                ) {
+                    _onlineConnection.value = OnlineConnectionState.READY
+                }
+            } else {
+                moveOutbox.recordFailure(head.id, System.currentTimeMillis())
+                if (_onlineConnection.value == OnlineConnectionState.READY) {
+                    _onlineConnection.value = OnlineConnectionState.RECONNECTING
+                }
+            }
+        }
+        refreshPendingMoveCount()
+    }
+
+    /** Sends moves drawn before the match id existed, in tap order.
+     * Runs on READY, when the sync state already holds the initial
+     * moves, so sequence collisions resolve through the normal
+     * stale-retry in [sendOnlineMove]. */
+    private fun flushPendingPreMatchMoves() {
+        if (pendingPreMatchMoves.isEmpty()) return
+        val pending = pendingPreMatchMoves.toList()
+        pendingPreMatchMoves.clear()
+        refreshPendingMoveCount()
+        for (move in pending) {
+            sendOnlineMove(move.moveJson, move.sequence, move.playerSlot)
+        }
+    }
+
+    /**
+     * Stops the active online match: unsubscribes only. Leaving a
+     * game no longer abandons the match for both players (Phase 2
+     * item 4) — abandonment happens via the server's 6-hour rule,
+     * start_new_match, or a rematch after finish. Safe to call when
+     * no online match is active. The server id is cleared here;
+     * [lastOnlineMatchId] is kept so a game that ends after leaving
+     * online mode still finishes its start row instead of inserting a
+     * second row. Unsent outbox moves are kept for a possible rejoin
+     * of the same match (pruned on the next start if it differs).
      */
     fun stopOnlineMatch() {
+        onlineGeneration += 1
         onlineCollectJob?.cancel()
         onlineCollectJob = null
-        val matchId = activeOnlineMatchId
+        onlinePollJob?.cancel()
+        onlinePollJob = null
+        onlinePresenceJob?.cancel()
+        onlinePresenceJob = null
+        outboxRetryJob?.cancel()
+        outboxRetryJob = null
         activeOnlineMatchId = null
         _onlineMatchIdFlow.value = null
         onlineFlexibleTurnMode = false
@@ -486,12 +856,11 @@ class GameViewModel @Inject constructor(
         _onlineSyncState.value = OnlineMatchSyncState()
         _onlineMoves.value = emptyList()
         _incomingMove.value = null
-        _onlineIsMyTurn.value = true
-        if (matchId != null) {
-            viewModelScope.launch {
-                liveMatchRepository.endOnlineMatch(matchId)
-            }
-        }
+        _onlineIsMyTurn.value = false
+        _partnerInGame.value = false
+        _resumeOffer.value = null
+        pendingPreMatchMoves.clear()
+        refreshPendingMoveCount()
     }
 
     /** The sequence number the next move must carry. */
@@ -523,7 +892,11 @@ class GameViewModel @Inject constructor(
     /**
      * Publishes one move in the active online match. The move is applied
      * to the local sync state first (so the turn flips immediately) and
-     * then sent; a failed send sets the connection state to ERROR. When
+     * then queued in the outbox, which sends it FIFO with backoff
+     * retry — a failed send is never a lost move. When no match id
+     * exists yet (still CONNECTING, or create failed) the move is held
+     * in a pending list and flushed on READY instead of being
+     * silently dropped while the screen has already drawn it. When
      * a gap is open the move is buffered locally and still sent, so it
      * applies on both sides once the missing move arrives. A move that
      * is not this player's turn is rejected and never sent.
@@ -539,7 +912,12 @@ class GameViewModel @Inject constructor(
      * resulting turn with [setOnlineTurn] after folding the move.
      */
     fun sendOnlineMove(moveJson: String, sequence: Int, playerSlot: PlayerId? = null) {
-        val matchId = activeOnlineMatchId ?: return
+        val matchId = activeOnlineMatchId
+        if (matchId == null) {
+            pendingPreMatchMoves.add(PendingPreMatchMove(moveJson, sequence, playerSlot))
+            refreshPendingMoveCount()
+            return
+        }
         val slot = playerSlot ?: _onlinePlayerSlot.value
         val playerId = if (slot == PlayerId.ONE) onlinePlayerOneId else onlinePlayerTwoId
         var move = LiveMove(
@@ -570,7 +948,6 @@ class GameViewModel @Inject constructor(
                 val partnerApplied = result.applied.filter { it.playerId != playerId }
                 if (partnerApplied.isNotEmpty()) {
                     _incomingMove.value = partnerApplied.last()
-                    _onlineConnection.value = OnlineConnectionState.CONNECTED
                 }
                 refreshOnlineTurn()
             }
@@ -583,23 +960,26 @@ class GameViewModel @Inject constructor(
             }
             is ApplyMoveResult.Rejected -> return
         }
-        viewModelScope.launch {
-            if (liveMatchRepository.sendMove(move).isFailure) {
-                _onlineConnection.value = OnlineConnectionState.ERROR
-            }
-        }
+        // Accepted or buffered: the move is drawn, so it must reach
+        // the partner. The outbox sends FIFO with backoff and treats
+        // the server's duplicate answer as success.
+        moveOutbox.enqueue(move)
+        refreshPendingMoveCount()
+        flushOutbox()
     }
 
     /**
-     * Feeds one move from the repository into the sync state. Own moves
-     * are ignored here: they were already applied when sent, and the
-     * copy that comes back through the subscription is a duplicate by
-     * id. Accepted partner moves are appended to [onlineMoves] and the
-     * latest becomes [incomingMove]; out-of-order moves are buffered by
-     * the sync state and surface when the gap fills.
+     * Feeds one move from the repository into the sync state. Own
+     * moves go through the sync too: the echo of a move applied at
+     * send time is rejected as a duplicate by id, while on a rejoin
+     * the stored own moves are accepted in order so the board rebuilds
+     * exactly (skipping them used to leave the partner's next move
+     * buffered behind a gap that never filled). Accepted moves are
+     * appended to [onlineMoves]; the latest partner move becomes
+     * [incomingMove]; out-of-order moves are buffered by the sync
+     * state and surface when the gap fills.
      */
     private fun applyRemoteMove(move: LiveMove) {
-        if (move.playerId == myOnlinePlayerId) return
         val result = if (onlineFlexibleTurnMode) {
             OnlineMatchSync.applyIncoming(
                 _onlineSyncState.value,
@@ -618,8 +998,10 @@ class GameViewModel @Inject constructor(
             is ApplyMoveResult.Accepted -> {
                 _onlineSyncState.value = result.state
                 _onlineMoves.value = _onlineMoves.value + result.applied
-                _incomingMove.value = result.applied.last()
-                _onlineConnection.value = OnlineConnectionState.CONNECTED
+                val partnerApplied = result.applied.filter { it.playerId != myOnlinePlayerId }
+                if (partnerApplied.isNotEmpty()) {
+                    _incomingMove.value = partnerApplied.last()
+                }
                 refreshOnlineTurn()
             }
             is ApplyMoveResult.Buffered -> {
@@ -639,7 +1021,6 @@ class GameViewModel @Inject constructor(
                 ) {
                     _onlineMoves.value = _onlineMoves.value + move
                     _incomingMove.value = move
-                    _onlineConnection.value = OnlineConnectionState.CONNECTED
                 }
             }
         }
@@ -675,19 +1056,27 @@ class GameViewModel @Inject constructor(
      * calls are ignored. Hearts failures never break match recording: every
      * hearts call is wrapped in runCatching.
      *
-     * Result-once rule (Phase 2 workstream 4): in ONLINE mode on two
-     * devices only the slot-ONE phone records (see the guard below and
-     * [OnlineMatchRecorder.isResultWriter]); the slot-TWO phone skips
-     * its write so one online game writes exactly one result and
-     * awards hearts exactly once. On one shared phone, and in LOCAL /
-     * BOT mode, the single device always records.
+     * Finish flow (Phase 2 item 5): in ONLINE mode BOTH phones call
+     * finishOnlineMatch (finish_match). The server is idempotent —
+     * the first finisher writes the result, the second gets the
+     * stored row back with alreadyFinished=true — so the old
+     * slot-ONE-only result writer (which lost the result when slot
+     * two rematched first) is gone. Side effects: hearts + XP award
+     * calls and the streak record are server-idempotent, so both
+     * phones may call them; daily challenge/task progress advances
+     * only on the phone that saw alreadyFinished=false (first
+     * finisher), the documented limit of the daily counters. The
+     * stored row returned by finish_match is authoritative for the
+     * hearts/XP amounts, so a phone whose local scores differed
+     * (rejoin, per-device timers) still awards from the real result.
      *
-     * In ONLINE mode the result updates the row [startOnlineMatch]
-     * created for this match (same id, winner and scores filled in), so
-     * one online game is one matches row; a rematch starts a fresh
-     * online match id and records into that new row. When no online
-     * match was started, the result is inserted as before, so no result
-     * is lost. LOCAL and BOT games always insert a fresh row.
+     * In ONLINE mode the result finishes the row [startOnlineMatch]
+     * created for this match, so one online game is one matches row;
+     * a rematch starts a fresh online match id and records into that
+     * new row. [startOnlineMatch] joins this write (pendingFinish)
+     * before creating the rematch match. When no online match was
+     * started, the result is inserted as before, so no result is
+     * lost. LOCAL and BOT games always insert a fresh row.
      *
      * Player ids are always real: the pair's ids when paired, the
      * profile id for player one, and the documented "ONE" / "TWO"
@@ -707,7 +1096,11 @@ class GameViewModel @Inject constructor(
         _recorded.value = true
         savedStateHandle[KEY_RECORDED] = true
         lastRecordArgs = Triple(winner, scoreOne, scoreTwo)
-        viewModelScope.launch {
+        // Captured now, not inside the launch: a rematch's
+        // stopOnlineMatch clears the active id, and this finish must
+        // still land in the match that just ended.
+        val capturedOnlineMatchId = activeOnlineMatchId ?: lastOnlineMatchId
+        pendingFinish = viewModelScope.launch {
             val pair = pairingRepository.myPair()
             // An archived pair counts as unpaired for new games: online
             // there is no pair to attribute the game to, and offline
@@ -724,8 +1117,12 @@ class GameViewModel @Inject constructor(
                 PlayerId.TWO -> playerTwoId
                 null -> null
             }
+            val recordId = savedStateHandle.get<String>(KEY_PENDING_RECORD_ID)
+                ?: UUID.randomUUID().toString().also {
+                    savedStateHandle[KEY_PENDING_RECORD_ID] = it
+                }
             val record = MatchRecord(
-                id = UUID.randomUUID().toString(),
+                id = recordId,
                 pairId = pairId,
                 gameType = session.gameType,
                 winnerId = winnerId,
@@ -734,62 +1131,66 @@ class GameViewModel @Inject constructor(
                 playedAtEpochMs = System.currentTimeMillis(),
                 mode = session.mode,
             )
-            val onlineMatchId = activeOnlineMatchId ?: lastOnlineMatchId
-            // Result-once rule (Phase 2 workstream 4): on two devices
-            // only the slot-ONE phone writes an online game's result
-            // (and the hearts + streak that go with it) — see
-            // OnlineMatchRecorder.isResultWriter. Both phones fold the
-            // same move list, so they compute the same result, but not
-            // always at the same moment (a rejoining phone starts from
-            // 0-0 local scores; Draw and Guess timers run per device),
-            // so a second write could overwrite the first with a
-            // different result, and a second hearts award would credit
-            // both players twice. The slot-TWO phone skips its write
-            // here; the server guard in updateMatchResult (only an
-            // 'active' row accepts a result) is the backstop if both
-            // phones ever write. A rematch uses a fresh match id, so
-            // the guard never blocks the next game's result.
-            if (!OnlineMatchRecorder.isResultWriter(
-                    _onlinePlayerSlot.value, session.mode,
-                    authRepository.isConfigured(), onlineMatchId != null,
-                )
-            ) {
-                return@launch
-            }
-            val plan = OnlineMatchRecorder.planResult(
-                record,
-                session.mode,
-                onlineMatchId,
-            )
-            val stored = plan.record
             // The match write is the one step every later step depends
-            // on (the server hearts award needs the match row), and it
-            // used to be a bare call whose Result was ignored: a failed
-            // write silently lost the game from history/stats while the
-            // hearts step went ahead anyway. A failure now stops the
-            // launch with a visible error (Phase 4 item 1) instead, and
-            // retryRecordMatch() re-runs the whole record.
-            val writeFailure = runCatching {
-                val result = if (plan.updateExisting) {
-                    matchRepository.updateMatchResult(stored)
-                } else {
-                    matchRepository.recordMatch(stored)
+            // on (the server hearts award needs the match row). A
+            // failure stops the launch with a visible error (Phase 4
+            // item 1) instead of silently losing the game, and
+            // retryRecordMatch() re-runs the whole record — safe
+            // because finish_match and every award below are
+            // idempotent.
+            var advanceDailyProgress = true
+            val stored: MatchRecord
+            if (session.mode == GameMode.ONLINE && capturedOnlineMatchId != null) {
+                val finish = liveMatchRepository.finishOnlineMatch(
+                    capturedOnlineMatchId, winnerId, scoreOne, scoreTwo,
+                ).getOrNull()
+                if (finish == null) {
+                    _recordError.value =
+                        "Couldn't save this game's result. Check your connection and try again."
+                    return@launch
                 }
-                result.getOrThrow()
-            }.exceptionOrNull()
-            if (writeFailure != null) {
-                _recordError.value =
-                    "Couldn't save this game's result. Check your connection and try again."
-                return@launch
+                if (finish.status == "abandoned") {
+                    // Abandoned with no moves: finish_match recorded
+                    // nothing, so there is no result to award from.
+                    return@launch
+                }
+                advanceDailyProgress = !finish.alreadyFinished
+                stored = record.copy(
+                    id = capturedOnlineMatchId,
+                    winnerId = finish.winnerId,
+                    scoreOne = finish.scoreOne,
+                    scoreTwo = finish.scoreTwo,
+                )
+            } else {
+                val plan = OnlineMatchRecorder.planResult(
+                    record,
+                    session.mode,
+                    capturedOnlineMatchId,
+                )
+                stored = plan.record
+                val writeFailure = runCatching {
+                    val result = if (plan.updateExisting) {
+                        matchRepository.updateMatchResult(stored)
+                    } else {
+                        matchRepository.recordMatch(stored)
+                    }
+                    result.getOrThrow()
+                }.exceptionOrNull()
+                if (writeFailure != null) {
+                    _recordError.value =
+                        "Couldn't save this game's result. Check your connection and try again."
+                    return@launch
+                }
             }
             // Daily challenge + tasks (Phase 4 item 6): until now no
             // finished game ever moved daily progress, so the Home
-            // challenge/tasks sat at 0 forever. The update runs here,
-            // after the result-writer check above, so in online play
-            // only the recording phone advances progress — the same
-            // once-only rule as the hearts and the streak below. A
-            // progress failure never breaks the recorded match.
-            runCatching {
+            // challenge/tasks sat at 0 forever. In online play only
+            // the first finisher advances progress
+            // (advanceDailyProgress — see the finish flow above);
+            // hearts/XP/streak below are server-idempotent and both
+            // phones call them. A progress failure never breaks the
+            // recorded match.
+            if (advanceDailyProgress) runCatching {
                 val today = DateUtils.todayString()
                 val challenge = dailyRepository.todayChallenge(today)
                 val tasks = dailyRepository.todayTasks(today)
@@ -835,18 +1236,23 @@ class GameViewModel @Inject constructor(
             // Per-match XP (v1.19, Fix 2): one call banks XP for BOTH
             // members server-side (win 40 / draw 20 / loss 10 / bot
             // win 20) and returns the caller's gain, which the Win
-            // screen shows. Same result-writer rule as the hearts
-            // above: only the recording phone calls it (this block
-            // runs after the isResultWriter guard), and the server
-            // pays a match at most once, so a retry cannot double-pay.
-            // An XP failure never breaks the recorded match — the Win
-            // screen simply shows no XP card.
+            // screen shows. Both phones may call it (Phase 2 item 5):
+            // the server pays a match at most once, so the second
+            // call banks 0 and cannot double-pay. An XP failure never
+            // breaks the recorded match — the Win screen simply shows
+            // no XP card.
             runCatching {
                 val myId = profile?.id ?: playerOneId
                 val myXp = EconomyServerRules.matchXpAmount(stored, myId, activePair)
                 if (myXp > 0) {
                     heartsRepository.awardMatchXp(myId, pairId, stored.id, myXp)
-                        .onSuccess { _lastMatchXpGained.value = it.xpGained }
+                        .onSuccess {
+                            // 0 means the partner's finish already
+                            // banked this match's XP; showing "+0 XP"
+                            // would be wrong, so only a real gain sets
+                            // the card.
+                            if (it.xpGained > 0) _lastMatchXpGained.value = it.xpGained
+                        }
                 }
             }
             if (activePair != null) {

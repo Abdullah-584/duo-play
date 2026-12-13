@@ -40,7 +40,9 @@ class OnboardingViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            val profile = authRepository.currentProfile()
+            // A failed profile read must not crash or leave the
+            // screen unloaded forever: start with an empty name.
+            val profile = runCatching { authRepository.currentProfile() }.getOrNull()
             _state.update {
                 it.copy(displayName = profile?.displayName.orEmpty(), loaded = true)
             }
@@ -63,9 +65,18 @@ class OnboardingViewModel @Inject constructor(
             val typed = _state.value.displayName.trim()
             val effective = when {
                 typed.isNotEmpty() -> typed
-                else -> authRepository.currentProfile()?.displayName?.takeIf { it.isNotBlank() } ?: "Player"
+                else -> runCatching { authRepository.currentProfile() }
+                    .getOrNull()?.displayName?.takeIf { it.isNotBlank() } ?: "Player"
             }
-            val result = authRepository.ensureProfile(effective)
+            // Contain throws outside the Result contract so the
+            // saving spinner always clears with an error shown.
+            val result = try {
+                authRepository.ensureProfile(effective)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
             result.onSuccess {
                 _state.update { it.copy(saving = false, displayName = effective) }
                 onDone()

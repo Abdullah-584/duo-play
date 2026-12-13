@@ -9,10 +9,14 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.duoplay.app.core.util.CleanupScope
+import com.duoplay.app.core.util.LocalDataCleanup
 import com.duoplay.app.domain.engine.HeartsEngine
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 
 private val Context.duoPlayDataStore: DataStore<Preferences> by preferencesDataStore(name = "duoplay_prefs")
 
@@ -33,29 +37,44 @@ private val Context.duoPlayDataStore: DataStore<Preferences> by preferencesDataS
 class PreferencesStore(private val context: Context) {
     private val dataStore: DataStore<Preferences> = context.duoPlayDataStore
 
+    /**
+     * The preferences stream with read failures contained (Phase 3
+     * item 5): a corrupt/unreadable DataStore file surfaces as empty
+     * preferences (every setting reads as its default) instead of
+     * crashing every collector — theme, settings, session routing.
+     * Non-IO failures still propagate.
+     */
+    private val safeData: Flow<Preferences> = dataStore.data.catch { e ->
+        if (e is IOException) {
+            emit(androidx.datastore.preferences.core.emptyPreferences())
+        } else {
+            throw e
+        }
+    }
+
     // v1.18 redesign (UX Pilot, spec §1): the reference is dark
     // everywhere, so the default theme mode is "dark" (was "system").
     // The Light / Dark / System setting itself is unchanged.
-    val themeMode: Flow<String> = dataStore.data.map { it[Keys.THEME_MODE] ?: "dark" }
-    val notificationsEnabled: Flow<Boolean> = dataStore.data.map { it[Keys.NOTIFICATIONS] ?: true }
-    val hapticsEnabled: Flow<Boolean> = dataStore.data.map { it[Keys.HAPTICS] ?: true }
-    val reminder8pm: Flow<Boolean> = dataStore.data.map { it[Keys.REMINDER_8PM] ?: false }
-    val onboardingDone: Flow<Boolean> = dataStore.data.map { it[Keys.ONBOARDING_DONE] ?: false }
-    val displayNameOverride: Flow<String?> = dataStore.data.map { it[Keys.DISPLAY_NAME] }
+    val themeMode: Flow<String> = safeData.map { it[Keys.THEME_MODE] ?: "dark" }
+    val notificationsEnabled: Flow<Boolean> = safeData.map { it[Keys.NOTIFICATIONS] ?: true }
+    val hapticsEnabled: Flow<Boolean> = safeData.map { it[Keys.HAPTICS] ?: true }
+    val reminder8pm: Flow<Boolean> = safeData.map { it[Keys.REMINDER_8PM] ?: false }
+    val onboardingDone: Flow<Boolean> = safeData.map { it[Keys.ONBOARDING_DONE] ?: false }
+    val displayNameOverride: Flow<String?> = safeData.map { it[Keys.DISPLAY_NAME] }
 
     // Data-layer flows (local repositories).
-    val profileIdFlow: Flow<String?> = dataStore.data.map { it[Keys.PROFILE_ID] }
-    val profileNameFlow: Flow<String?> = dataStore.data.map { it[Keys.PROFILE_NAME] }
-    val pairIdFlow: Flow<String?> = dataStore.data.map { it[Keys.PAIR_ID] }
-    val inviteCodeFlow: Flow<String?> = dataStore.data.map { it[Keys.INVITE_CODE] }
-    val lastPlayedDateFlow: Flow<String?> = dataStore.data.map { it[Keys.LAST_PLAYED_DATE] }
-    val coinsFlow: Flow<Int> = dataStore.data.map { it[Keys.COINS] ?: 0 }
-    val xpFlow: Flow<Int> = dataStore.data.map { it[Keys.XP] ?: 0 }
+    val profileIdFlow: Flow<String?> = safeData.map { it[Keys.PROFILE_ID] }
+    val profileNameFlow: Flow<String?> = safeData.map { it[Keys.PROFILE_NAME] }
+    val pairIdFlow: Flow<String?> = safeData.map { it[Keys.PAIR_ID] }
+    val inviteCodeFlow: Flow<String?> = safeData.map { it[Keys.INVITE_CODE] }
+    val lastPlayedDateFlow: Flow<String?> = safeData.map { it[Keys.LAST_PLAYED_DATE] }
+    val coinsFlow: Flow<Int> = safeData.map { it[Keys.COINS] ?: 0 }
+    val xpFlow: Flow<Int> = safeData.map { it[Keys.XP] ?: 0 }
 
     // Hearts economy flows (local/offline balance, themes and daily claims).
-    val heartsBalanceFlow: Flow<Int> = dataStore.data.map { it[Keys.HEARTS_BALANCE] ?: 0 }
-    val ownedThemesFlow: Flow<Set<String>> = dataStore.data.map { parseThemeSet(it[Keys.OWNED_THEMES]) }
-    val equippedThemeIdFlow: Flow<String> = dataStore.data.map { it[Keys.EQUIPPED_THEME_ID] ?: "midnight_navy" }
+    val heartsBalanceFlow: Flow<Int> = safeData.map { it[Keys.HEARTS_BALANCE] ?: 0 }
+    val ownedThemesFlow: Flow<Set<String>> = safeData.map { parseThemeSet(it[Keys.OWNED_THEMES]) }
+    val equippedThemeIdFlow: Flow<String> = safeData.map { it[Keys.EQUIPPED_THEME_ID] ?: "midnight_navy" }
 
     suspend fun themeModeNow(): String = themeMode.first()
     suspend fun onboardingDoneNow(): Boolean = onboardingDone.first()
@@ -63,28 +82,28 @@ class PreferencesStore(private val context: Context) {
     /** Theme value ("dark", "light" or "system"); alias of [themeModeNow]. */
     suspend fun getTheme(): String = themeModeNow()
 
-    suspend fun getProfileId(): String? = dataStore.data.first()[Keys.PROFILE_ID]
-    suspend fun getProfileName(): String? = dataStore.data.first()[Keys.PROFILE_NAME]
-    suspend fun getPairId(): String? = dataStore.data.first()[Keys.PAIR_ID]
-    suspend fun getInviteCode(): String? = dataStore.data.first()[Keys.INVITE_CODE]
-    suspend fun getPartnerId(): String? = dataStore.data.first()[Keys.PARTNER_ID]
-    suspend fun getPartnerName(): String? = dataStore.data.first()[Keys.PARTNER_NAME]
-    suspend fun getLastPlayedDate(): String? = dataStore.data.first()[Keys.LAST_PLAYED_DATE]
-    suspend fun getCoins(): Int = dataStore.data.first()[Keys.COINS] ?: 0
-    suspend fun getXp(): Int = dataStore.data.first()[Keys.XP] ?: 0
-    suspend fun getStreakCurrentDays(): Int = dataStore.data.first()[Keys.STREAK_CURRENT_DAYS] ?: 0
-    suspend fun getStreakLongestDays(): Int = dataStore.data.first()[Keys.STREAK_LONGEST_DAYS] ?: 0
+    suspend fun getProfileId(): String? = safeData.first()[Keys.PROFILE_ID]
+    suspend fun getProfileName(): String? = safeData.first()[Keys.PROFILE_NAME]
+    suspend fun getPairId(): String? = safeData.first()[Keys.PAIR_ID]
+    suspend fun getInviteCode(): String? = safeData.first()[Keys.INVITE_CODE]
+    suspend fun getPartnerId(): String? = safeData.first()[Keys.PARTNER_ID]
+    suspend fun getPartnerName(): String? = safeData.first()[Keys.PARTNER_NAME]
+    suspend fun getLastPlayedDate(): String? = safeData.first()[Keys.LAST_PLAYED_DATE]
+    suspend fun getCoins(): Int = safeData.first()[Keys.COINS] ?: 0
+    suspend fun getXp(): Int = safeData.first()[Keys.XP] ?: 0
+    suspend fun getStreakCurrentDays(): Int = safeData.first()[Keys.STREAK_CURRENT_DAYS] ?: 0
+    suspend fun getStreakLongestDays(): Int = safeData.first()[Keys.STREAK_LONGEST_DAYS] ?: 0
     /**
      * Streak length as of the last played date (Phase 4): follows the
      * live streak while it is alive, and keeps the old length after
      * the streak breaks, so a paid restore can bring it back.
      */
-    suspend fun getLastStreakDays(): Int = dataStore.data.first()[Keys.STREAK_LAST_STREAK_DAYS] ?: 0
+    suspend fun getLastStreakDays(): Int = safeData.first()[Keys.STREAK_LAST_STREAK_DAYS] ?: 0
     /** Epoch ms when the local pair was archived by unpair (Phase 4), null when the pair is active. */
-    suspend fun getPairArchivedAtEpochMs(): Long? = dataStore.data.first()[Keys.PAIR_ARCHIVED_AT_EPOCH_MS]
+    suspend fun getPairArchivedAtEpochMs(): Long? = safeData.first()[Keys.PAIR_ARCHIVED_AT_EPOCH_MS]
 
     // Hearts economy (stored as plain values; theme/claim sets are comma-separated).
-    suspend fun getHeartsBalance(): Int = dataStore.data.first()[Keys.HEARTS_BALANCE] ?: 0
+    suspend fun getHeartsBalance(): Int = safeData.first()[Keys.HEARTS_BALANCE] ?: 0
 
     /**
      * Per-profile hearts balances ("profileId=balance,..."). A profile with
@@ -92,7 +111,7 @@ class PreferencesStore(private val context: Context) {
      * hearts earned before per-profile balances existed are not lost.
      */
     suspend fun getHeartsBalanceFor(profileId: String): Int {
-        val prefs = dataStore.data.first()
+        val prefs = safeData.first()
         val map = HeartsEngine.parseBalances(prefs[Keys.HEARTS_BALANCES].orEmpty())
         return map[profileId] ?: (prefs[Keys.HEARTS_BALANCE] ?: 0)
     }
@@ -105,13 +124,13 @@ class PreferencesStore(private val context: Context) {
             prefs[Keys.HEARTS_BALANCES] = HeartsEngine.serializeBalances(map)
         }
     }
-    suspend fun getOwnedThemes(): Set<String> = parseThemeSet(dataStore.data.first()[Keys.OWNED_THEMES])
-    suspend fun getEquippedThemeId(): String = dataStore.data.first()[Keys.EQUIPPED_THEME_ID] ?: "midnight_navy"
-    suspend fun getClaimedDaily(): Set<String> = parseCsvSet(dataStore.data.first()[Keys.CLAIMED_DAILY])
+    suspend fun getOwnedThemes(): Set<String> = parseThemeSet(safeData.first()[Keys.OWNED_THEMES])
+    suspend fun getEquippedThemeId(): String = safeData.first()[Keys.EQUIPPED_THEME_ID] ?: "midnight_navy"
+    suspend fun getClaimedDaily(): Set<String> = parseCsvSet(safeData.first()[Keys.CLAIMED_DAILY])
 
     /** Restores used in [monthKey] ("yyyy-MM"). 0 when nothing is stored for that month. */
     suspend fun getRestoresForMonth(monthKey: String): Int {
-        val stored = dataStore.data.first()[Keys.RESTORES_BY_MONTH] ?: return 0
+        val stored = safeData.first()[Keys.RESTORES_BY_MONTH] ?: return 0
         val parts = stored.split(":")
         return if (parts.size == 2 && parts[0] == monthKey) parts[1].toIntOrNull() ?: 0 else 0
     }
@@ -125,7 +144,7 @@ class PreferencesStore(private val context: Context) {
      * (same shape as the per-profile hearts balances).
      */
     suspend fun getChatLastRead(pairId: String): Long {
-        val map = parseLongMap(dataStore.data.first()[Keys.CHAT_LAST_READ_BY_PAIR])
+        val map = parseLongMap(safeData.first()[Keys.CHAT_LAST_READ_BY_PAIR])
         return map[pairId] ?: 0L
     }
 
@@ -287,6 +306,47 @@ class PreferencesStore(private val context: Context) {
         dataStore.edit { prefs -> prefs.clear() }
     }
 
+    /**
+     * Removes the chat last-read watermark entry for [pairId] only
+     * (Phase 3 item 4, unpair): the archived pair's messages stay
+     * readable, but its unread bookkeeping does not carry over.
+     * Other pairs' entries are untouched.
+     */
+    suspend fun clearChatLastRead(pairId: String) {
+        dataStore.edit { prefs ->
+            val map = parseLongMap(prefs[Keys.CHAT_LAST_READ_BY_PAIR]).toMutableMap()
+            if (map.remove(pairId) != null) {
+                if (map.isEmpty()) {
+                    prefs.remove(Keys.CHAT_LAST_READ_BY_PAIR)
+                } else {
+                    prefs[Keys.CHAT_LAST_READ_BY_PAIR] = serializeLongMap(map)
+                }
+            }
+        }
+    }
+
+    /**
+     * Sign-out cleanup (Phase 3 item 4): removes every user- and
+     * pair-scoped preference in the [CleanupScope.SIGN_OUT] plan —
+     * profile, pair, partner, invite code, display-name override,
+     * hearts, owned/equipped themes, claims, streak, coins/XP and
+     * chat watermarks — so nothing from the previous user shows for
+     * the next account on this phone. Device preferences (theme
+     * mode, notifications, haptics, 8pm reminder, onboarding-done)
+     * survive; see [LocalDataCleanup].
+     */
+    suspend fun clearForSignOut() {
+        val names = LocalDataCleanup.planFor(CleanupScope.SIGN_OUT).prefsKeysToClear
+        dataStore.edit { prefs ->
+            for (key in Keys.all) {
+                if (key.name in names) {
+                    @Suppress("UNCHECKED_CAST")
+                    prefs.remove(key as Preferences.Key<Any>)
+                }
+            }
+        }
+    }
+
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val NOTIFICATIONS = booleanPreferencesKey("notifications")
@@ -314,6 +374,17 @@ class PreferencesStore(private val context: Context) {
         val CLAIMED_DAILY = stringPreferencesKey("claimed_daily")
         val RESTORES_BY_MONTH = stringPreferencesKey("restores_by_month")
         val CHAT_LAST_READ_BY_PAIR = stringPreferencesKey("chat_last_read_by_pair")
+
+        /** Every key above, for plan-driven cleanup ([clearForSignOut]). */
+        val all: List<Preferences.Key<*>> = listOf(
+            THEME_MODE, NOTIFICATIONS, HAPTICS, REMINDER_8PM, ONBOARDING_DONE,
+            DISPLAY_NAME, PROFILE_ID, PROFILE_NAME, PAIR_ID, INVITE_CODE,
+            PARTNER_ID, PARTNER_NAME, LAST_PLAYED_DATE, COINS, XP,
+            STREAK_CURRENT_DAYS, STREAK_LONGEST_DAYS, STREAK_LAST_STREAK_DAYS,
+            PAIR_ARCHIVED_AT_EPOCH_MS, HEARTS_BALANCE, HEARTS_BALANCES,
+            OWNED_THEMES, EQUIPPED_THEME_ID, CLAIMED_DAILY, RESTORES_BY_MONTH,
+            CHAT_LAST_READ_BY_PAIR,
+        )
     }
 
     /**

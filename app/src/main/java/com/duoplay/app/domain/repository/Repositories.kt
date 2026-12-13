@@ -1,5 +1,6 @@
 package com.duoplay.app.domain.repository
 
+import com.duoplay.app.domain.model.ActiveMatchInvite
 import com.duoplay.app.domain.model.AllTasksBonusResult
 import com.duoplay.app.domain.model.AuthSessionState
 import com.duoplay.app.domain.model.ChatMessage
@@ -7,6 +8,7 @@ import com.duoplay.app.domain.model.DailyChallenge
 import com.duoplay.app.domain.model.DailyTask
 import com.duoplay.app.domain.model.DareRequest
 import com.duoplay.app.domain.model.DareStatus
+import com.duoplay.app.domain.model.FinishResult
 import com.duoplay.app.domain.model.GameStats
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.HeadToHeadStats
@@ -14,6 +16,7 @@ import com.duoplay.app.domain.model.HeartTransaction
 import com.duoplay.app.domain.model.LiveMove
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.Note
+import com.duoplay.app.domain.model.OnlineMatchInfo
 import com.duoplay.app.domain.model.Pair
 import com.duoplay.app.domain.model.Profile
 import com.duoplay.app.domain.model.StreakInfo
@@ -159,12 +162,19 @@ interface MatchRepository {
      * Finished matches only (status = 'finished'): an active match has
      * no result yet and an abandoned match never got one, so neither
      * belongs in the history shown as finished games. Newest first.
+     *
+     * Result read (Phase 2 item 12): a failed read is
+     * [Result.failure], never an empty history — the UI shows
+     * "Couldn't load — Retry" instead of pretending no games were
+     * played. The Supabase implementation also fails on a placeholder
+     * pair id; callers gate on pairing (unpaired online there is no
+     * history to read). The local implementation always succeeds.
      */
-    suspend fun recentMatches(pairId: String, limit: Int = 10): List<MatchRecord>
-    /** Head-to-head across finished matches only (see [recentMatches]). */
-    suspend fun headToHead(pairId: String): HeadToHeadStats
-    /** Per-game stats across finished matches only (see [recentMatches]). */
-    suspend fun perGameStats(pairId: String): Map<GameType, GameStats>
+    suspend fun recentMatches(pairId: String, limit: Int = 10): Result<List<MatchRecord>>
+    /** Head-to-head across finished matches only (see [recentMatches]). Result read, as above. */
+    suspend fun headToHead(pairId: String): Result<HeadToHeadStats>
+    /** Per-game stats across finished matches only (see [recentMatches]). Result read, as above. */
+    suspend fun perGameStats(pairId: String): Result<Map<GameType, GameStats>>
 }
 
 /**
@@ -177,69 +187,191 @@ interface MatchRepository {
  * that arrives twice is applied once. Implementations never crash when
  * Supabase is unconfigured: writes fail with [Result.failure] and reads
  * return empty results.
+ *
+ * Phase 2 realtime reliability (migration_phase7): match creation
+ * reports whether an in-progress match was resumed, moves are written
+ * only through the submit_move server function (idempotent by move id —
+ * a duplicate is success), finishing is idempotent on both phones, and
+ * the stream decodes realtime payloads directly with range backfill on
+ * gaps instead of re-reading the whole match on every insert.
  */
 interface LiveMatchRepository {
     /**
-     * Returns the SERVER match id for an online match — the single
-     * active match for ([record.pairId], [record.gameType]) — creating
-     * it when there is none. Both phones calling this for the same
-     * pair+game get the SAME id back, so their moves land in one
-     * match; the client-generated id in [record] is only a template
-     * (pair + game) and is never used for moves, the seed, or the
-     * result. The server enforces at most one active match per
-     * pair+game (partial unique index), so a rematch or reconnect
-     * rejoins the in-progress match instead of creating a duplicate
-     * row; end the old match first (see [endOnlineMatch]) to start a
-     * fresh one. The finished result is written into this same row by
-     * [MatchRepository.updateMatchResult] when the game ends, so one
-     * online game is one matches row.
+     * Returns the SERVER match for an online game — the single active
+     * match for ([record.pairId], [record.gameType]) — creating it when
+     * there is none. Both phones calling this for the same pair+game get
+     * the SAME match id back, so their moves land in one match; the
+     * client-generated id in [record] is only a template (pair + game)
+     * and is never used for moves, the seed, or the result. The server
+     * enforces at most one active match per pair+game (partial unique
+     * index), so a rematch or reconnect rejoins the in-progress match
+     * instead of creating a duplicate row — [OnlineMatchInfo.resumed]
+     * and [OnlineMatchInfo.moveCount] say so, and the caller offers
+     * resume vs start-new. An active match idle for over 6 hours is
+     * abandoned server-side and a fresh one created (resumed=false).
+     * The finished result is written into this same row by
+     * [finishOnlineMatch] when the game ends, so one online game is one
+     * matches row.
      */
-    suspend fun createOnlineMatch(record: MatchRecord): Result<String>
+    suspend fun createOnlineMatch(record: MatchRecord): Result<OnlineMatchInfo>
 
-    /** Stores one move. The caller assigns [LiveMove.sequence]. */
+    /**
+     * Abandons the current active match for ([record.pairId],
+     * [record.gameType]) if any and creates a fresh one
+     * (resumed=false, moveCount=0). This is the "Start new" half of the
+     * resume offer and the unfinished-rematch path — leaving a game no
+     * longer abandons the match for the partner.
+     */
+    suspend fun startNewOnlineMatch(record: MatchRecord): Result<OnlineMatchInfo>
+
+    /**
+     * Records the finished result into the match row, idempotently:
+     * BOTH phones call this. The first finisher writes the result
+     * ([FinishResult.alreadyFinished] = false); the second gets the
+     * stored row back unchanged (alreadyFinished = true), so the first
+     * result wins and neither phone can overwrite it. An abandoned
+     * match that has moves still accepts the result; abandoned with no
+     * moves returns unchanged with alreadyFinished = true (nothing to
+     * record). [winnerId] is null for a draw.
+     */
+    suspend fun finishOnlineMatch(
+        matchId: String,
+        winnerId: String?,
+        scoreOne: Int,
+        scoreTwo: Int,
+    ): Result<FinishResult>
+
+    /**
+     * Stores one move through submit_move. The caller assigns
+     * [LiveMove.sequence]. Idempotent by move id: re-sending a move the
+     * server already has (same match + player) succeeds, so the outbox
+     * retry loop can never double-store. The server forces player_id to
+     * the caller and refuses moves into a non-active match.
+     */
     suspend fun sendMove(move: LiveMove): Result<Unit>
 
     /** All moves stored for [matchId], oldest sequence first. */
     suspend fun movesFor(matchId: String): List<LiveMove>
 
     /**
-     * Live stream of moves for [matchId]. Emits the stored moves first,
-     * then each new move as it arrives. Emits nothing when Supabase is
-     * unconfigured (or, for the local implementation, only moves sent
-     * through this repository on this device).
+     * Moves stored for [matchId] with sequence greater than
+     * [afterSequence], oldest first — the range backfill for a gap, a
+     * poll, or a foreground/network return. afterSequence = -1 reads
+     * the whole match (the initial load). Failures are reported, not
+     * swallowed into an empty list, so the caller can show RECONNECTING
+     * instead of believing the partner simply has not moved.
      */
-    fun observeMoves(matchId: String): Flow<LiveMove>
+    suspend fun movesSince(matchId: String, afterSequence: Int): Result<List<LiveMove>>
+
+    /** The server's current epoch ms, for [com.duoplay.app.domain.engine.ServerClock]. */
+    suspend fun serverTimeMs(): Result<Long>
+
+    /**
+     * Live stream of moves for [matchId]. Emits the stored moves first,
+     * then each new move as it arrives, never emitting the same id
+     * twice. New moves are decoded from the realtime payload itself; a
+     * sequence gap or an undecodable payload triggers a [movesSince]
+     * range re-read so nothing is silently lost.
+     *
+     * [onSubscribed] fires once the initial moves have been emitted
+     * AND the channel is subscribed (and again after a reconnect's
+     * catch-up) — that is the READY signal. [onDisconnected] fires
+     * when a previously-subscribed channel drops or a catch-up read
+     * fails — the RECONNECTING signal. Emits nothing when Supabase is
+     * unconfigured (or, for the local implementation, only moves sent
+     * through this repository on this device; the local implementation
+     * calls [onSubscribed] after the stored moves and never
+     * [onDisconnected]).
+     */
+    fun observeMoves(
+        matchId: String,
+        onSubscribed: () -> Unit = {},
+        onDisconnected: () -> Unit = {},
+    ): Flow<LiveMove>
+
+    /**
+     * Live stream of whether [partnerId] is present in this match's
+     * presence channel ("duoplay-match-presence-<matchId>") — the
+     * partner is in the game screen, not just in the app. Emits false
+     * first, then the live value. The local implementation emits true:
+     * on one shared phone the partner is by definition here.
+     */
+    fun observeMatchPresence(matchId: String, partnerId: String): Flow<Boolean>
+
+    /**
+     * Live stream of the latest partner-started match this device
+     * could join: status active, last activity within 10 minutes,
+     * newest first, or null when there is none. Emits the current
+     * value first, then on every matches change for the pair. The
+     * local implementation mirrors it from its in-memory matches.
+     */
+    fun observeActiveMatchInvite(pairId: String): Flow<ActiveMatchInvite?>
 
     /**
      * Ends an online match without a result: the server flips its
      * status to 'abandoned' (only from 'active' — a finished match
-     * stays finished, so ending twice is a harmless no-op). The
-     * finished result is written into the same matches row by
-     * [MatchRepository.updateMatchResult] when the game ends; ending
-     * here is what a rematch does to the old match before creating
-     * the new one. Always succeeds for the local implementation.
+     * stays finished, so ending twice is a harmless no-op). Leaving a
+     * game does NOT call this any more (that abandoned the match for
+     * both players); abandonment happens via the 6-hour rule,
+     * [startNewOnlineMatch], or an explicit end. Always succeeds for
+     * the local implementation.
      */
     suspend fun endOnlineMatch(matchId: String): Result<Unit>
 }
 
 interface NotesRepository {
-    suspend fun notes(pairId: String): List<Note>
+    /**
+     * The pair's notes, pinned first. Result read (Phase 2 item 12):
+     * failure is [Result.failure], never an empty list; the Supabase
+     * implementation also fails on a placeholder pair id (callers
+     * gate on pairing). The local implementation always succeeds.
+     */
+    suspend fun notes(pairId: String): Result<List<Note>>
     suspend fun saveNote(note: Note): Result<Unit>
     suspend fun deleteNote(id: String): Result<Unit>
     suspend fun togglePin(id: String): Result<Unit>
 }
 
 interface ChatRepository {
-    suspend fun messages(pairId: String, limit: Int = 50): List<ChatMessage>
+    /**
+     * One page of chat history, oldest first within the page
+     * (Phase 2 item 11). With [beforeEpochMs] null this is the latest
+     * page (the [limit] most recent messages); otherwise it is the
+     * [limit] most recent messages sent strictly before
+     * [beforeEpochMs] — the caller pages backwards by passing the
+     * oldest loaded sent time (plus the boundary millisecond, so
+     * same-millisecond neighbours are re-read and deduped by id
+     * instead of skipped).
+     *
+     * Result read (Phase 2 item 12): failure is [Result.failure],
+     * never an empty page; the Supabase implementation also fails on
+     * a placeholder pair id (callers gate on pairing). The local
+     * implementation always succeeds.
+     */
+    suspend fun messagesPage(
+        pairId: String,
+        beforeEpochMs: Long?,
+        limit: Int = 50,
+    ): Result<List<ChatMessage>>
+
+    /**
+     * Stores one message. The id is client-generated; sending the
+     * same id twice (retry after an ambiguous failure) is success,
+     * not an error — the row is already stored exactly once.
+     */
     suspend fun sendMessage(message: ChatMessage): Result<Unit>
 
     /**
-     * Live stream of messages for [pairId]. Emits the stored messages
-     * first (oldest first), then each new message as it arrives, never
-     * emitting the same id twice. The collector cancels the
-     * subscription when its scope ends; a subscribe or collect failure
-     * propagates to the collector instead of being swallowed. Emits
-     * nothing when Supabase is unconfigured (or, for the local
+     * Live stream of messages for [pairId]. Emits the latest page
+     * first (oldest first, see [messagesPage]), then each new message
+     * as it arrives — decoded from the Realtime payload, with a
+     * range backfill since the last seen sent time on reconnect or
+     * decode failure — never emitting the same id twice. The
+     * collector cancels the subscription when its scope ends; an
+     * initial-page, subscribe or collect failure propagates to the
+     * collector instead of being swallowed (the UI shows
+     * "Couldn't load — Retry"). Emits nothing when Supabase is
+     * unconfigured or [pairId] is a placeholder (or, for the local
      * implementation, only messages sent through this repository on
      * this device).
      */
@@ -247,7 +379,16 @@ interface ChatRepository {
 }
 
 interface StreakRepository {
-    suspend fun streak(pairId: String): StreakInfo
+    /**
+     * The pair's streak. Result read (Phase 2 item 12): a failed read
+     * is [Result.failure], never a zero streak; "no streak row yet"
+     * is a successful empty [StreakInfo]. The Supabase implementation
+     * also fails on a placeholder pair id (callers gate on pairing).
+     * The local implementation always succeeds. The write methods
+     * below keep returning [StreakInfo] directly and throw on
+     * failure, as before — they are writes, not list reads.
+     */
+    suspend fun streak(pairId: String): Result<StreakInfo>
     suspend fun recordPlayedToday(pairId: String, today: String): StreakInfo
 
     /**
@@ -265,8 +406,18 @@ interface DailyRepository {
 }
 
 interface HeartsRepository {
-    suspend fun balance(profileId: String): Int
-    suspend fun transactions(profileId: String, limit: Int = 50): List<HeartTransaction>
+    /**
+     * Result reads (Phase 2 item 12): [balance], [transactions],
+     * [ownedThemes], [treats], [dares] and [restoresThisMonth] fail
+     * with [Result.failure] on a network/RLS error — never 0 or an
+     * empty list masquerading as real data — and the Supabase
+     * implementation also fails on placeholder ids (callers gate on
+     * pairing / sign-in). The local implementation always succeeds.
+     * [equippedTheme] stays a plain read: it is device-local
+     * preferences in both implementations and cannot fail.
+     */
+    suspend fun balance(profileId: String): Result<Int>
+    suspend fun transactions(profileId: String, limit: Int = 50): Result<List<HeartTransaction>>
 
     /**
      * Awards hearts for a finished match ([matchId] set) or a streak
@@ -358,7 +509,7 @@ interface HeartsRepository {
      */
     suspend fun claimAllTasksBonus(profileId: String, pairId: String, date: String): Result<AllTasksBonusResult>
 
-    suspend fun ownedThemes(profileId: String): Set<String>
+    suspend fun ownedThemes(profileId: String): Result<Set<String>>
     suspend fun equippedTheme(profileId: String): String
 
     /**
@@ -377,7 +528,7 @@ interface HeartsRepository {
      * price; the row id is server-generated.
      */
     suspend fun requestTreat(treat: TreatRequest): Result<Unit>
-    suspend fun treats(pairId: String): List<TreatRequest>
+    suspend fun treats(pairId: String): Result<List<TreatRequest>>
 
     /**
      * Changes a treat's status. Only the recipient may do this, and
@@ -394,7 +545,7 @@ interface HeartsRepository {
      * transaction; the row id is server-generated.
      */
     suspend fun sendDare(dare: DareRequest): Result<Unit>
-    suspend fun dares(pairId: String): List<DareRequest>
+    suspend fun dares(pairId: String): Result<List<DareRequest>>
 
     /**
      * Changes a dare's status. Only the recipient may do this, and
@@ -406,7 +557,7 @@ interface HeartsRepository {
      */
     suspend fun updateDareStatus(id: String, status: DareStatus): Result<Unit>
 
-    suspend fun restoresThisMonth(pairId: String, monthKey: String): List<StreakRestoreRecord>
+    suspend fun restoresThisMonth(pairId: String, monthKey: String): Result<List<StreakRestoreRecord>>
 
     /**
      * The single paid step of a streak restore: charge the hearts

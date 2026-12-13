@@ -1,5 +1,9 @@
 package com.duoplay.app.presentation.screens.games
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.res.stringResource
 import com.duoplay.app.R
@@ -22,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -29,7 +34,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -47,6 +60,7 @@ import com.duoplay.app.presentation.components.PlayerSide
 import com.duoplay.app.presentation.components.fill
 import com.duoplay.app.presentation.components.mark
 import com.duoplay.app.presentation.components.text
+import com.duoplay.app.presentation.viewmodel.GameViewModel
 import com.duoplay.app.presentation.viewmodel.OnlineConnectionState
 
 /**
@@ -67,6 +81,16 @@ import com.duoplay.app.presentation.viewmodel.OnlineConnectionState
  * the two composables below. Behaviour is unchanged from before the
  * restyle: the record-error Retry/Dismiss actions, the haptics-gated
  * feedback and the SavedStateHandle state all work exactly as before.
+ *
+ * Phase 2 (realtime reliability): the scaffold owns the shared
+ * online chrome so the 16 screens stay thin — it collects the
+ * connection state, the outbox pending count, partner presence and
+ * the resume offer from [GameViewModel], shows the
+ * Connecting/Reconnecting/presence pill, the "Not sent yet…"
+ * indicator, the resume dialog, and the lifecycle + network hooks
+ * that tell the view model to backfill/flush. Screens still gate
+ * their own input on READY + turn and pass [onRetryOnline] (their
+ * existing start-online mechanism) for the ERROR retry button.
  */
 @Composable
 fun GameScreenScaffold(
@@ -87,8 +111,8 @@ fun GameScreenScaffold(
      */
     onHome: () -> Unit,
     /** Display names for the two slots; role labels when unknown. */
-    playerOneName: String = "Player One",
-    playerTwoName: String = "Player Two",
+    playerOneName: String? = null,
+    playerTwoName: String? = null,
     /** True when the online match failed to start (no pair / no profile / Supabase error). */
     onlineError: Boolean = false,
     /**
@@ -129,8 +153,17 @@ fun GameScreenScaffold(
      * the round/best-of subtitle.
      */
     subtitle: String? = null,
-    /** Live online connection state, for the pill under the top bar. */
-    onlineConnection: OnlineConnectionState = OnlineConnectionState.OFFLINE,
+    /**
+     * The game view model: source of the live connection state,
+     * pending-move count, partner presence and resume offer shown
+     * by this scaffold, and target of the lifecycle/network hooks.
+     */
+    viewModel: GameViewModel,
+    /**
+     * Retries starting the online match after an ERROR (the screen's
+     * existing start-online mechanism). Null hides the retry button.
+     */
+    onRetryOnline: (() -> Unit)? = null,
     /**
      * Restarts the current round (the screens' existing reset action).
      * Null hides the refresh circle — no dead buttons.
@@ -151,12 +184,22 @@ fun GameScreenScaffold(
     content: @Composable () -> Unit,
 ) {
     val colors = DuoPlayThemeTokens.colors
+    // Role-label fallbacks when a caller does not pass display names.
+    val resolvedPlayerOneName = playerOneName ?: stringResource(R.string.games_player_one_name)
+    val resolvedPlayerTwoName = playerTwoName ?: stringResource(R.string.games_player_two_name)
     val scrollState = rememberScrollState()
     val subtitleText = subtitle ?: if (round != null) {
         stringResource(R.string.games_round_best_of, round, bestOf)
     } else {
         stringResource(R.string.games_best_of, bestOf)
     }
+    // Phase 2 shared online state, collected here so screens do not
+    // each re-wire the same pill/dialog/hooks.
+    val onlineConnection by viewModel.onlineConnection.collectAsState()
+    val pendingMoveCount by viewModel.pendingMoveCount.collectAsState()
+    val partnerInGame by viewModel.partnerInGame.collectAsState()
+    val resumeOffer by viewModel.resumeOffer.collectAsState()
+    OnlineLifecycleHooks(viewModel = viewModel, mode = mode)
     Scaffold(
         containerColor = colors.background,
         topBar = {
@@ -255,21 +298,47 @@ fun GameScreenScaffold(
         ) {
             // Live pill: online only, from the real connection state.
             // Local/bot games show no pill.
-            if (mode == GameMode.ONLINE && onlineConfigured) {
+            if (mode == GameMode.ONLINE) {
+                // Phase 2 pill: CONNECTING/RECONNECTING mean input is
+                // blocked (screens gate on READY); READY shows whether
+                // the partner is actually in the game (per-match
+                // presence), never an assumed "connected". Presence
+                // only exists with Supabase configured, so the READY
+                // pill is hidden on one shared phone.
                 when (onlineConnection) {
-                    OnlineConnectionState.CONNECTED -> LivePill(
-                        dotColor = colors.playerTwo,
-                        text = stringResource(R.string.games_live_connected, playerTwoName),
+                    OnlineConnectionState.CONNECTING -> LivePill(
+                        dotColor = colors.reward,
+                        text = stringResource(R.string.games_connecting),
+                    )
+                    OnlineConnectionState.READY -> if (onlineConfigured) LivePill(
+                        dotColor = if (partnerInGame) colors.playerTwo else colors.reward,
+                        text = stringResource(
+                            if (partnerInGame) {
+                                R.string.games_partner_here
+                            } else {
+                                R.string.games_partner_away
+                            },
+                        ),
+                    )
+                    OnlineConnectionState.RECONNECTING -> LivePill(
+                        dotColor = colors.reward,
+                        text = stringResource(R.string.games_reconnecting, resolvedPlayerTwoName),
                     )
                     OnlineConnectionState.ERROR -> LivePill(
                         dotColor = colors.reward,
-                        text = stringResource(R.string.games_reconnecting, playerTwoName),
-                    )
-                    OnlineConnectionState.WAITING -> LivePill(
-                        dotColor = colors.playerTwo,
-                        text = stringResource(R.string.games_waiting_for_partner, playerTwoName),
+                        text = stringResource(R.string.games_connection_error),
                     )
                     OnlineConnectionState.OFFLINE -> Unit
+                }
+                if (pendingMoveCount > 0) {
+                    // Outbox: a move was drawn on this device but has
+                    // not reached the server yet. It is queued and
+                    // retried by the view model, never dropped.
+                    Spacer(modifier = Modifier.height(DuoPlaySpacing.xs))
+                    LivePill(
+                        dotColor = colors.reward,
+                        text = stringResource(R.string.games_move_not_sent),
+                    )
                 }
                 Spacer(modifier = Modifier.height(DuoPlaySpacing.sm))
             }
@@ -279,7 +348,7 @@ fun GameScreenScaffold(
             ) {
                 GameScoreCard(
                     player = PlayerSide.ONE,
-                    name = playerOneName,
+                    name = resolvedPlayerOneName,
                     score = scoreOne,
                     isActive = turnPlayer == PlayerSide.ONE,
                     showWaiting = turnPlayer != null,
@@ -288,7 +357,7 @@ fun GameScreenScaffold(
                 )
                 GameScoreCard(
                     player = PlayerSide.TWO,
-                    name = playerTwoName,
+                    name = resolvedPlayerTwoName,
                     score = scoreTwo,
                     isActive = turnPlayer == PlayerSide.TWO,
                     showWaiting = turnPlayer != null,
@@ -314,7 +383,7 @@ fun GameScreenScaffold(
                             color = colors.bodyText,
                         )
                         Spacer(modifier = Modifier.height(DuoPlaySpacing.xs))
-                        DuoButton(text = "Play locally instead", onClick = onPlayLocalInstead)
+                        DuoButton(text = stringResource(R.string.play_locally_instead), onClick = onPlayLocalInstead)
                     }
                 }
                 Spacer(modifier = Modifier.height(DuoPlaySpacing.xs))
@@ -338,7 +407,19 @@ fun GameScreenScaffold(
                             color = colors.bodyText,
                         )
                         Spacer(modifier = Modifier.height(DuoPlaySpacing.xs))
-                        DuoButton(text = "Play locally instead", onClick = onPlayLocalInstead)
+                        Row(horizontalArrangement = Arrangement.spacedBy(DuoPlaySpacing.xs)) {
+                            if (onRetryOnline != null) {
+                                DuoButton(
+                                    text = stringResource(R.string.games_retry_connection),
+                                    onClick = onRetryOnline,
+                                )
+                            }
+                            DuoButton(
+                                text = stringResource(R.string.play_locally_instead),
+                                onClick = onPlayLocalInstead,
+                                primary = false,
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(DuoPlaySpacing.xs))
@@ -363,11 +444,11 @@ fun GameScreenScaffold(
                         Spacer(modifier = Modifier.height(DuoPlaySpacing.xs))
                         Row(horizontalArrangement = Arrangement.spacedBy(DuoPlaySpacing.xs)) {
                             if (onRetryRecord != null) {
-                                DuoButton(text = "Retry save", onClick = onRetryRecord)
+                                DuoButton(text = stringResource(R.string.notes_retry_save), onClick = onRetryRecord)
                             }
                             if (onDismissRecordError != null) {
                                 DuoButton(
-                                    text = "Dismiss",
+                                    text = stringResource(R.string.chat_dismiss),
                                     onClick = onDismissRecordError,
                                     primary = false,
                                 )
@@ -392,6 +473,87 @@ fun GameScreenScaffold(
                 subtext = effectiveSubtext,
                 trailing = hintTrailing,
             )
+        }
+    }
+    // Phase 2 resume offer: the server rejoined an in-progress match
+    // with moves already played. Resume keeps it; Start new abandons
+    // it server-side and begins fresh. Dismissing (back/outside)
+    // counts as Resume — the safe choice that loses nothing.
+    val offer = resumeOffer
+    if (mode == GameMode.ONLINE && offer != null) {
+        AlertDialog(
+            onDismissRequest = { viewModel.acceptResume() },
+            title = { Text(stringResource(R.string.games_resume_title)) },
+            text = {
+                Text(
+                    stringResource(R.string.games_resume_moves, offer.moveCount),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.acceptResume() }) {
+                    Text(stringResource(R.string.games_resume))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.startNewFromResume() }) {
+                    Text(stringResource(R.string.games_start_new))
+                }
+            },
+        )
+    }
+}
+
+/**
+ * Phase 2 item 7 hooks, shared by every game screen: foreground
+ * changes and network return tell the view model to backfill missed
+ * moves and flush the outbox immediately instead of waiting for the
+ * next poll. Only registered in ONLINE mode; both registrations are
+ * removed on dispose (leaving the game, switching to local/bot).
+ * ACCESS_NETWORK_STATE is already in the manifest; no other
+ * permission is needed for the default-network callback.
+ */
+@Composable
+private fun OnlineLifecycleHooks(viewModel: GameViewModel, mode: GameMode) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    DisposableEffect(viewModel, mode, lifecycleOwner, context) {
+        if (mode != GameMode.ONLINE) {
+            return@DisposableEffect onDispose { }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME ->
+                    viewModel.setForeground(true)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP ->
+                    viewModel.setForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            viewModel.setForeground(true)
+        }
+        val connectivityManager =
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val networkCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                viewModel.onNetworkAvailable()
+            }
+        }
+        // Registration can refuse (no permission / too many callbacks);
+        // the poll loop still covers recovery, so never crash a game
+        // screen over the fast path.
+        val registered = runCatching {
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+        }.isSuccess && connectivityManager != null
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setForeground(false)
+            if (registered) {
+                runCatching {
+                    connectivityManager?.unregisterNetworkCallback(networkCallback)
+                }
+            }
         }
     }
 }

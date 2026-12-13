@@ -3,7 +3,7 @@ import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 // Phase 1 toolchain (2026-12-11): AGP 9.1.1 / Gradle 9.3.1 / Kotlin 2.4.21 /
-// compileSdk + targetSdk 36, minSdk 26. AGP 9 has Kotlin built in, so there is
+// compileSdk 37, targetSdk 36, minSdk 26. AGP 9 has Kotlin built in, so there is
 // no org.jetbrains.kotlin.android plugin and no kotlin-kapt — Room and Hilt
 // use KSP (com.google.devtools.ksp 2.3.15). The v1.6 resolutionStrategy.force
 // block is GONE: it existed only because Room 2.6.1's kapt processor could not
@@ -44,6 +44,27 @@ val releaseStoreFile = when {
 val hasReleaseSigning = releaseStoreFile != null && releaseStoreFile.exists() &&
     releaseStorePassword.isNotBlank() && releaseKeyAlias.isNotBlank() &&
     releaseKeyPassword.isNotBlank()
+// ===== Worker C (Phase 4): opt-in release-signing guard =====
+// Default OFF so CI / a machine without a keystore can still run
+// assembleRelease (debug-signed, warning below). The Play upload build
+// MUST turn it on so a debug-signed bundle can never be uploaded by
+// mistake:  gradlew bundleRelease -Pduoplay.requireReleaseSigning=true
+// (or set env DUOPLAY_REQUIRE_RELEASE_SIGNING=1).
+val requireReleaseSigning =
+    providers.gradleProperty("duoplay.requireReleaseSigning")
+        .map { it.equals("true", ignoreCase = true) }.getOrElse(false) ||
+        System.getenv("DUOPLAY_REQUIRE_RELEASE_SIGNING") == "1"
+if (requireReleaseSigning && !hasReleaseSigning) {
+    throw org.gradle.api.GradleException(
+        "DuoPlay: duoplay.requireReleaseSigning is on but no release " +
+            "keystore is configured. Set release.storeFile / " +
+            "release.storePassword / release.keyAlias / " +
+            "release.keyPassword in local.properties (see README " +
+            "\"Release signing\" for the keytool command), or drop " +
+            "-Pduoplay.requireReleaseSigning=true for a local-only build.",
+    )
+}
+// ===== end Worker C release-signing guard =====
 if (!hasReleaseSigning) {
     logger.warn(
         "DuoPlay: no release keystore configured (release.storeFile / " +
@@ -186,3 +207,53 @@ dependencies {
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
+
+// Phase 4 (Play release): placeholder-URL guard. The privacy-policy and
+// account-deletion URLs in AppLinks.kt must be the real hosted GitHub
+// Pages URLs before anything is uploaded to Play, so a release build
+// FAILS if a placeholder URL pattern is still present anywhere in the
+// shipped sources (Kotlin under src/main, XML under src/main/res).
+// The patterns are URL-shaped on purpose: the email hint
+// "you@example.com" in strings.xml must NOT trip this guard, and it
+// does not — it contains none of the three patterns below.
+// Wired into assembleRelease and bundleRelease only, so debug builds
+// and CI's debug/unit-test jobs are unaffected. No inputs/outputs are
+// declared, so the check always runs when a release task depends on it.
+val placeholderUrlPatterns = listOf(
+    "https://example.com",
+    "duoplay.example.com",
+    "example.com/duoplay",
+)
+val mainSourceDir = file("src/main")
+
+val verifyNoPlaceholderUrls by tasks.registering {
+    group = "verification"
+    description = "Fails if placeholder URLs remain in src/main (Kotlin or res XML)."
+    doLast {
+        val offenders = mutableListOf<String>()
+        if (mainSourceDir.exists()) {
+            mainSourceDir.walkTopDown()
+                .filter { it.isFile && (it.extension == "kt" || it.extension == "xml") }
+                .forEach { sourceFile ->
+                    val text = sourceFile.readText()
+                    placeholderUrlPatterns.forEach { pattern ->
+                        if (text.contains(pattern)) {
+                            offenders += "${sourceFile.relativeTo(projectDir)} contains '$pattern'"
+                        }
+                    }
+                }
+        }
+        if (offenders.isNotEmpty()) {
+            throw GradleException(
+                "Placeholder URLs must be replaced with the real hosted URLs " +
+                    "(see AppLinks.kt and docs/account-deletion-page.md) before " +
+                    "a release build:\n" + offenders.joinToString("\n") { "  - $it" },
+            )
+        }
+    }
+}
+
+// AGP creates assembleRelease / bundleRelease; matching + configureEach
+// also covers them if they are registered after this block runs.
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }
+    .configureEach { dependsOn(verifyNoPlaceholderUrls) }

@@ -3,6 +3,10 @@
      backup and device-to-device transfer. Referenced from
      AndroidManifest.xml via android:dataExtractionRules. Same
      exclusions as backup_rules.xml, for the same reasons:
+     Phase 4 fix: DataStore files live under files/datastore/, and
+     there is no "datastore" backup domain — the old
+     domain="datastore" exclusion was invalid and would not have
+     applied. The correct form is domain="file" path="datastore/".
      - datastore/ holds the DataStore preferences AND the Supabase
        session token (supabase-kt persists its auth session in a
        DataStore file whose name the library manages — the whole
@@ -16,11 +20,11 @@
      Supabase (or starts a fresh offline profile). -->
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="datastore" path="." />
+        <exclude domain="file" path="datastore/" />
         <exclude domain="database" path="." />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="datastore" path="." />
+        <exclude domain="file" path="datastore/" />
         <exclude domain="database" path="." />
     </device-transfer>
 </data-extraction-rules>

@@ -56,6 +56,7 @@ import com.duoplay.app.core.util.selectFeaturedGame
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.presentation.components.ChipRow
 import com.duoplay.app.presentation.components.HeartsPill
+import com.duoplay.app.presentation.components.LoadErrorBanner
 import com.duoplay.app.presentation.components.RefHeader
 import com.duoplay.app.presentation.navigation.DuoPlayRoute
 import com.duoplay.app.presentation.viewmodel.HeartsViewModel
@@ -292,7 +293,7 @@ fun GamesLibraryScreen(
         matchesQuery && matchesCategory
     }
     val filtering = query.isNotBlank() || selectedCategory != null
-    val nameOne = state.displayName.ifBlank { "Player One" }
+    val nameOne = state.displayName.ifBlank { stringResource(R.string.games_player_one_name) }
     val openHeartsLabel = stringResource(R.string.duo_redesign_open_hearts)
     val openProfileLabel = stringResource(R.string.duo_redesign_open_profile)
 
@@ -315,6 +316,7 @@ fun GamesLibraryScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
+                            .heightIn(min = 48.dp)
                             .semantics { contentDescription = openHeartsLabel }
                             .clickable(
                                 onClickLabel = openHeartsLabel,
@@ -352,6 +354,16 @@ fun GamesLibraryScreen(
                 }
             },
         )
+        // Featured pick + hearts pill come from Home/Hearts loads:
+        // a failure banners instead of showing a zero balance and a
+        // fallback featured game as if they were real.
+        if (state.loadError || heartsState.loadError) {
+            Spacer(modifier = Modifier.height(DuoPlaySpacing.md))
+            LoadErrorBanner(onRetry = {
+                viewModel.refresh()
+                heartsViewModel.refresh()
+            })
+        }
         Spacer(modifier = Modifier.height(DuoPlaySpacing.md))
         TextField(
             value = query,

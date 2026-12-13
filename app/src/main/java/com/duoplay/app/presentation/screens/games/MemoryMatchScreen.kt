@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,6 +38,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -48,6 +50,7 @@ import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayShapes
 import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.core.util.GameBoardSnapshot
+import com.duoplay.app.core.util.rangeToApply
 import com.duoplay.app.domain.engine.MemoryCard
 import com.duoplay.app.domain.engine.MemoryMatchEngine
 import com.duoplay.app.domain.engine.MemoryMatchState
@@ -91,6 +94,7 @@ fun MemoryMatchScreen(
      */
     onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    val context = LocalContext.current
     // Phase 5: settings-gated haptics — off means no vibration anywhere.
     val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val session = viewModel.session
@@ -113,6 +117,7 @@ fun MemoryMatchScreen(
     // Live online play (flexible turn mode: a matched pair keeps the
     // turn, so the engine, not alternation, decides whose turn it is).
     val onlineMoves by viewModel.onlineMoves.collectAsState()
+    val onlineIsMyTurn by viewModel.onlineIsMyTurn.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
     val onlineSyncState by viewModel.onlineSyncState.collectAsState()
     val onlineConnection by viewModel.onlineConnection.collectAsState()
@@ -153,6 +158,15 @@ fun MemoryMatchScreen(
         return next
     }
 
+    // Phase 2 input gate: online taps only once the match is READY
+    // (id known, initial moves applied, channel subscribed) and it
+    // is this device's turn. On one shared phone (online not
+    // configured) both players tap here, so the turn half is skipped
+    // and only READY gates. Local/bot modes are unaffected.
+    val onlineInputEnabled = effectiveMode != GameMode.ONLINE ||
+        (onlineConnection == OnlineConnectionState.READY &&
+            (!onlineConfigured || onlineIsMyTurn))
+
     // The record is only a template (pair + game): its id is ignored
     // — the server returns the real match id (see GameViewModel).
     fun onlineRecord(): MatchRecord {
@@ -189,7 +203,7 @@ fun MemoryMatchScreen(
     LaunchedEffect(onlineConnection, onlineMatchId, onlineSlot) {
         val matchId = onlineMatchId
         if (effectiveMode == GameMode.ONLINE && matchId != null &&
-            onlineConnection != OnlineConnectionState.OFFLINE &&
+            onlineConnection == OnlineConnectionState.READY &&
             setupSentMatchId != matchId && onlineSlot == PlayerId.ONE
         ) {
             val seed = OnlineSetup.seedForMatch(matchId)
@@ -203,39 +217,70 @@ fun MemoryMatchScreen(
         }
     }
 
-    // Replay every live move from the shared setup board on each change,
-    // in sequence order. The board is rebuilt from the setup move
-    // (sequence 0) and every flip is replayed through the same engine
-    // in order, so both devices reach the same state. Re-applying a
-    // flip onto the current state is NOT a no-op in every engine, so
-    // the whole ordered list is replayed from the setup board instead
-    // of folded onto the current state. Until the setup move has
-    // arrived there is nothing to replay. The turn is published from
-    // the engine state after each replay, so a matched pair keeps the
-    // turn with the player who found it. Pair ownership is derived
-    // during the same fold (a pair that becomes matched belongs to
-    // the player who flipped it), so the replayed board colours
-    // matched pairs exactly like local play does.
-    LaunchedEffect(onlineMoves) {
+    // Phase 2 incremental fold: fold only the new tail of the move
+    // list onto the already-folded board, kept separate from the
+    // displayed [state] (which already includes this device's
+    // optimistic flip, arriving again in the list). The folded
+    // board starts from the setup move (sequence 0); until the
+    // setup has arrived there is nothing to fold and the applied
+    // count does not advance, so the setup is picked up when it
+    // lands. A range starting at 0 (first fold, rejoin, list
+    // reset) rebuilds from the setup board, exactly as the old
+    // full replay did. Pair ownership and the last flip are folded
+    // incrementally alongside the board. The turn is published on
+    // every run once a board exists, so a matched pair keeps the
+    // turn with the player who found it.
+    var appliedOnlineCount by remember(onlineMatchId) { mutableIntStateOf(0) }
+    var foldedOnlineState by remember(onlineMatchId) { mutableStateOf<MemoryMatchState?>(null) }
+    var foldedOwners by remember(onlineMatchId) { mutableStateOf<Map<Int, PlayerId>>(emptyMap()) }
+    var foldedLastFlip by remember(onlineMatchId) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(onlineMoves, onlineSlot, onlineMatchId) {
         if (effectiveMode == GameMode.ONLINE) {
-            val setup = onlineMoves.firstNotNullOfOrNull { engine.setupFromJson(it.moveJson) }
-            if (setup != null) {
-                var next = engine.newGame(pairCount = setup.second, seed = setup.first)
-                var owners = emptyMap<Int, PlayerId>()
-                var lastFlip: Int? = null
-                for (move in onlineMoves) {
-                    val parsed = engine.moveFromJson(move.moveJson) ?: continue
-                    val mover = next.currentPlayer
-                    val applied = engine.applyMove(next, parsed)
-                    owners = ownersAfterFlip(next.cards, applied.cards, mover, owners)
-                    lastFlip = parsed.cardIndex
-                    next = applied
+            val range = rangeToApply(appliedOnlineCount, onlineMoves.size)
+            if (range != null) {
+                var next = if (range.first == 0) null else foldedOnlineState
+                var owners = if (range.first == 0) emptyMap() else foldedOwners
+                var lastFlip = if (range.first == 0) null else foldedLastFlip
+                if (next == null) {
+                    // Find the setup in the new tail first, so flips
+                    // in the same tail still fold after it.
+                    val setup = range.firstNotNullOfOrNull {
+                        engine.setupFromJson(onlineMoves[it].moveJson)
+                    }
+                    if (setup != null) {
+                        next = engine.newGame(pairCount = setup.second, seed = setup.first)
+                    }
                 }
-                if (next != state) state = next
-                val encoded = encodeMemoryOwners(owners)
-                if (encoded != ownersEncoded) ownersEncoded = encoded
-                if (lastFlip != lastFlippedIndex) lastFlippedIndex = lastFlip
-                viewModel.setOnlineTurn(next.currentPlayer == onlineSlot)
+                if (next != null) {
+                    var board = next
+                    for (i in range) {
+                        val parsed = engine.moveFromJson(onlineMoves[i].moveJson) ?: continue
+                        val mover = board.currentPlayer
+                        val applied = engine.applyMove(board, parsed)
+                        owners = ownersAfterFlip(board.cards, applied.cards, mover, owners)
+                        lastFlip = parsed.cardIndex
+                        board = applied
+                    }
+                    foldedOnlineState = board
+                    foldedOwners = owners
+                    foldedLastFlip = lastFlip
+                    appliedOnlineCount = onlineMoves.size
+                    if (board != state) state = board
+                    val encoded = encodeMemoryOwners(owners)
+                    if (encoded != ownersEncoded) ownersEncoded = encoded
+                    if (lastFlip != lastFlippedIndex) lastFlippedIndex = lastFlip
+                }
+            }
+            if (onlineMoves.isEmpty() && foldedOnlineState == null && onlineMatchId != null) {
+                // New match (incl. start-new from a resume offer):
+                // clear the old board/owners while waiting for the
+                // setup move.
+                state = engine.newGame(pairCount = 8)
+                ownersEncoded = ""
+                lastFlippedIndex = null
+            }
+            foldedOnlineState?.let { board ->
+                viewModel.setOnlineTurn(board.currentPlayer == onlineSlot)
             }
         }
     }
@@ -282,19 +327,19 @@ fun MemoryMatchScreen(
     }
 
     val turnText = when {
-        gameOver && winner != null -> if (winner == PlayerId.ONE) "$nameOne wins" else "$nameTwo wins"
-        gameOver -> "Draw"
+        gameOver && winner != null -> if (winner == PlayerId.ONE) stringResource(R.string.games_player_wins, nameOne) else stringResource(R.string.games_player_wins, nameTwo)
+        gameOver -> stringResource(R.string.draw)
         effectiveMode == GameMode.ONLINE && onlineConfigured ->
-            if (state.currentPlayer == onlineSlot) "Your move" else "Waiting for your partner"
-        state.currentPlayer == PlayerId.ONE -> "$nameOne: flip a card"
-        else -> if (effectiveMode == GameMode.BOT) "Bot is flipping" else "$nameTwo: flip a card"
+            if (state.currentPlayer == onlineSlot) stringResource(R.string.games_your_move_text) else stringResource(R.string.games_waiting_for_partner_text)
+        state.currentPlayer == PlayerId.ONE -> stringResource(R.string.games_memory_match_flip_a_card, nameOne)
+        else -> if (effectiveMode == GameMode.BOT) stringResource(R.string.games_memory_match_bot_is_flipping) else stringResource(R.string.games_memory_match_flip_a_card, nameTwo)
     }
 
     GameScreenScaffold(
         recordError = recordError,
         onRetryRecord = { viewModel.retryRecordMatch() },
         onDismissRecordError = { viewModel.clearRecordError() },
-        title = "Memory Match Duel",
+        title = stringResource(R.string.games_memory_match_memory_match_duel),
         scoreOne = state.scoreOne,
         scoreTwo = state.scoreTwo,
         turnText = turnText,
@@ -306,7 +351,7 @@ fun MemoryMatchScreen(
         turnPlayerName = if (state.currentPlayer == PlayerId.ONE) {
             nameOne
         } else if (effectiveMode == GameMode.BOT) {
-            "Bot"
+            stringResource(R.string.bot)
         } else {
             nameTwo
         },
@@ -329,7 +374,8 @@ fun MemoryMatchScreen(
                 8 - state.scoreOne - state.scoreTwo,
             )
         },
-        onlineConnection = onlineConnection,
+        viewModel = viewModel,
+        onRetryOnline = { startOnline() },
         onRefresh = { reset() },
         rematchEnabled = gameOver,
     ) {
@@ -367,6 +413,14 @@ fun MemoryMatchScreen(
                             .fill(colors)
                         else -> colors.line
                     }
+                    val cardDescription = when {
+                        card.isMatched && owner != null -> stringResource(
+                            R.string.games_memory_match_matched_pair_found_by,
+                            if (owner == PlayerId.ONE) nameOne else nameTwo,
+                        )
+                        isFaceUp -> stringResource(R.string.games_memory_match_face_up_card)
+                        else -> stringResource(R.string.games_memory_match_face_down_card)
+                    }
                     val background = if (isSelected) colors.goldTint else colors.surfaceElevated
                     val iconTint = when {
                         card.isMatched && ownerSide != null -> ownerSide.fill(colors)
@@ -382,12 +436,14 @@ fun MemoryMatchScreen(
                             .clickable {
                                 if (gameOver) return@clickable
                                 if (effectiveMode == GameMode.BOT && state.currentPlayer == PlayerId.TWO) return@clickable
-                                if (effectiveMode == GameMode.ONLINE && onlineConfigured) {
-                                    // Two devices: only flip on this device's turn,
-                                    // judged by the engine (a match keeps the turn),
-                                    // and never while a partner move is still missing.
-                                    if (state.currentPlayer != onlineSlot) return@clickable
-                                    if (onlineSyncState.bufferedMoves.isNotEmpty()) return@clickable
+                                if (effectiveMode == GameMode.ONLINE) {
+                                    // Only flip once READY and on this
+                                    // device's turn (published from the
+                                    // folded state; a match keeps the
+                                    // turn), never while a partner move
+                                    // is still missing.
+                                    if (!onlineInputEnabled) return@clickable
+                                    if (onlineConfigured && onlineSyncState.bufferedMoves.isNotEmpty()) return@clickable
                                 }
                                 if (card.isFaceUp || card.isMatched) return@clickable
                                 val mover = state.currentPlayer
@@ -406,16 +462,7 @@ fun MemoryMatchScreen(
                                 }
                             }
                             .placementPop(card.isFaceUp, animationsEnabled)
-                            .semantics {
-                                contentDescription = when {
-                                    card.isMatched && owner != null -> {
-                                        val ownerName = if (owner == PlayerId.ONE) nameOne else nameTwo
-                                        "Matched pair, found by $ownerName"
-                                    }
-                                    isFaceUp -> "Face-up card"
-                                    else -> "Face-down card"
-                                }
-                            },
+                            .semantics { contentDescription = cardDescription },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (isFaceUp) {
@@ -460,7 +507,7 @@ fun MemoryMatchScreen(
                     winner,
                     state.scoreOne,
                     state.scoreTwo,
-                    "Pairs: $nameOne ${state.scoreOne} - ${state.scoreTwo} $nameTwo.",
+                    context.getString(R.string.games_memory_match_pairs, nameOne, state.scoreOne, state.scoreTwo, nameTwo),
                 )
             }
         }

@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -25,9 +26,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.duoplay.app.core.util.GameBoardSnapshot
+import com.duoplay.app.core.util.rangeToApply
 import com.duoplay.app.domain.engine.BingoEngine
 import com.duoplay.app.domain.engine.BingoEngine.BingoClaimKind
 import com.duoplay.app.domain.engine.OnlineSetup
@@ -79,6 +82,7 @@ fun BingoScreen(
      */
     onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    val context = LocalContext.current
     // Phase 5: settings-gated haptics — off means no vibration anywhere.
     val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
@@ -118,6 +122,7 @@ fun BingoScreen(
     // Live online play: replay the whole ordered move list from a
     // fresh state on every change (see the engine foldOnlineMoves).
     val onlineMoves by viewModel.onlineMoves.collectAsState()
+    val onlineIsMyTurn by viewModel.onlineIsMyTurn.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
     val onlineConnection by viewModel.onlineConnection.collectAsState()
     // Phase 6: whether the result screen asked for a rematch
@@ -135,6 +140,15 @@ fun BingoScreen(
     // Shared-device online play (no Supabase): both cards are on this
     // phone, so both completing on the same draw is a drawn round.
     var onlineSharedDraw by rememberSaveable { mutableStateOf(false) }
+
+    // Phase 2 input gate: online taps only once the match is READY
+    // (id known, initial moves applied, channel subscribed) and it
+    // is this device's turn. On one shared phone (online not
+    // configured) both players tap here, so the turn half is skipped
+    // and only READY gates. Local/bot modes are unaffected.
+    val onlineInputEnabled = effectiveMode != GameMode.ONLINE ||
+        (onlineConnection == OnlineConnectionState.READY &&
+            (!onlineConfigured || onlineIsMyTurn))
 
     // The record is only a template (pair + game): its id is ignored
     // — the server returns the real match id (see GameViewModel).
@@ -160,12 +174,48 @@ fun BingoScreen(
         }
     }
 
-    // Replay from fresh: rebuild the shared state from the whole
-    // ordered move list whenever it changes. This also handles
-    // rejoining a match the partner already started.
+    // Phase 2 incremental fold: rangeToApply skips no-op changes,
+    // but the engine's foldOnlineMoves only folds from a fresh
+    // state (it takes no seed state), so a non-empty tail still
+    // refolds the whole list here. Making this truly incremental
+    // needs an engine fold-from-state overload, which is outside
+    // the screen layer; the applied count is tracked so that
+    // change is a drop-in when it lands.
+    var appliedOnlineCount by remember(onlineMatchId) { mutableIntStateOf(0) }
     LaunchedEffect(onlineMoves) {
         if (effectiveMode == GameMode.ONLINE) {
-            onlineState = engine.foldOnlineMoves(onlineMoves.map { it.moveJson })
+            if (rangeToApply(appliedOnlineCount, onlineMoves.size) != null) {
+                onlineState = engine.foldOnlineMoves(onlineMoves.map { it.moveJson })
+                appliedOnlineCount = onlineMoves.size
+            }
+        }
+    }
+
+    // Phase 2 turn publishing: only the host draws, so the host is
+    // the one whose input the READY + turn gate opens. (Claims are
+    // automatic and gated on READY in their own effect below.)
+    LaunchedEffect(effectiveMode, onlineSlot, onlineConnection) {
+        if (effectiveMode == GameMode.ONLINE) {
+            viewModel.setOnlineTurn(onlineSlot == PlayerId.ONE)
+        }
+    }
+
+
+    // Phase 2 start-new: when the match id changes from one match
+    // to another (start-new from a resume offer; a rematch goes
+    // through reset() instead), clear this screen's per-match
+    // online flags so the fresh match can set up again. The first
+    // id (null -> id, joining/resuming) must not clear anything.
+    var previousOnlineMatchId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(onlineMatchId) {
+        val previous = previousOnlineMatchId
+        previousOnlineMatchId = onlineMatchId
+        if (previous != null && onlineMatchId != null &&
+            previous != onlineMatchId && effectiveMode == GameMode.ONLINE
+        ) {
+            onlineSetupSent = false
+            onlineClaimSent = false
+            onlineSharedDraw = false
         }
     }
 
@@ -175,7 +225,7 @@ fun BingoScreen(
     LaunchedEffect(onlineMoves, onlineSlot, onlineConnection, onlineState, onlineMatchId) {
         val matchId = onlineMatchId ?: return@LaunchedEffect
         if (effectiveMode == GameMode.ONLINE && !onlineSetupSent &&
-            onlineConnection != com.duoplay.app.presentation.viewmodel.OnlineConnectionState.OFFLINE &&
+            onlineConnection == OnlineConnectionState.READY &&
             onlineSlot == PlayerId.ONE && onlineState.seed == null
         ) {
             val seed = OnlineSetup.seedForMatch(matchId)
@@ -193,8 +243,11 @@ fun BingoScreen(
     // whichever card completed, or calls it a draw when both completed
     // on the same draw. The fold decides the winner from the ordered
     // claim moves, never from local timing.
-    LaunchedEffect(onlineState, onlineConfigured) {
+    LaunchedEffect(onlineState, onlineConfigured, onlineConnection) {
         if (effectiveMode != GameMode.ONLINE) return@LaunchedEffect
+        // A claim is an online move: hold it until READY, then this
+        // effect re-runs on the connection change and sends it.
+        if (onlineConnection != OnlineConnectionState.READY) return@LaunchedEffect
         val state = onlineState
         if (state.seed == null || state.isOver || onlineSharedDraw || onlineClaimSent) return@LaunchedEffect
         val one = state.cardOne ?: return@LaunchedEffect
@@ -289,6 +342,7 @@ fun BingoScreen(
     fun drawNumberOnline() {
         haptics.tap()
         if (effectiveMode != GameMode.ONLINE) return
+        if (!onlineInputEnabled) return
         val state = onlineState
         val seed = state.seed ?: return
         if (state.isOver || onlineSharedDraw) return
@@ -343,25 +397,25 @@ fun BingoScreen(
 
     val turnText = when {
         effectiveMode == GameMode.ONLINE && onlineState.seed == null ->
-            "Waiting for $nameOne to start the duel"
+            stringResource(R.string.games_bingo_waiting_for_to_start_the_duel, nameOne)
         effectiveMode == GameMode.ONLINE && duelOver && onlineSharedDraw ->
-            "Both players completed a line at the same time - drawn round"
+            stringResource(R.string.games_bingo_both_players_completed_a_line_at)
         effectiveMode == GameMode.ONLINE && duelOver && onlineWinner != null ->
-            if (onlineWinner == PlayerId.ONE) "$nameOne wins the duel" else "$nameTwo wins the duel"
+            if (onlineWinner == PlayerId.ONE) stringResource(R.string.games_bingo_wins_the_duel, nameOne) else stringResource(R.string.games_bingo_wins_the_duel, nameTwo)
         effectiveMode == GameMode.ONLINE && onlineSlot == PlayerId.ONE ->
-            "You draw the numbers - tap Draw a number"
+            stringResource(R.string.games_bingo_you_draw_the_numbers_tap_draw)
         effectiveMode == GameMode.ONLINE ->
-            "Waiting for $nameOne to draw a number"
-        duelOver -> "Duel finished"
-        roundOver -> "Round $round done."
-        else -> "Round $round of 5. Draw a number - both cards are marked."
+            stringResource(R.string.games_bingo_waiting_for_to_draw_a_number, nameOne)
+        duelOver -> stringResource(R.string.games_duel_finished)
+        roundOver -> stringResource(R.string.games_round_done, round)
+        else -> stringResource(R.string.games_bingo_round_of_5_draw_a_number, round)
     }
 
     GameScreenScaffold(
         recordError = recordError,
         onRetryRecord = { viewModel.retryRecordMatch() },
         onDismissRecordError = { viewModel.clearRecordError() },
-        title = "Bingo Duel",
+        title = stringResource(R.string.games_bingo_duel),
         scoreOne = displayScoreOne,
         scoreTwo = displayScoreTwo,
         turnText = turnText,
@@ -380,7 +434,8 @@ fun BingoScreen(
             effectiveMode == GameMode.ONLINE -> stringResource(R.string.games_bingo_duel)
             else -> stringResource(R.string.games_bingo_round_of, round)
         },
-        onlineConnection = onlineConnection,
+        viewModel = viewModel,
+        onRetryOnline = { viewModel.setOnlineTurnMode(true); viewModel.startOnlineMatch(onlineRecord()) },
         onRefresh = { reset() },
         rematchEnabled = duelOver,
     ) {
@@ -402,24 +457,29 @@ fun BingoScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                 }
                 Text(
-                    text = "Marked: $nameOne ${state.cardOne?.let { engine.markedCount(it) } ?: 0} - " +
-                        "${state.cardTwo?.let { engine.markedCount(it) } ?: 0} $nameTwo",
+                    text = stringResource(
+                        R.string.games_bingo_marked_line,
+                        nameOne,
+                        state.cardOne?.let { engine.markedCount(it) } ?: 0,
+                        state.cardTwo?.let { engine.markedCount(it) } ?: 0,
+                        nameTwo,
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.bodyText,
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 if (!duelOver && onlineSlot == PlayerId.ONE) {
                     DuoButton(
-                        text = "Draw a number",
+                        text = stringResource(R.string.games_bingo_draw_a_number),
                         onClick = { drawNumberOnline() },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                 }
-                state.cardOne?.let { BingoCardView(title = "$nameOne's card", card = it, player = PlayerSide.ONE) }
+                state.cardOne?.let { BingoCardView(title = context.getString(R.string.games_bingo_s_card, nameOne), card = it, player = PlayerSide.ONE) }
                 Spacer(modifier = Modifier.height(12.dp))
                 state.cardTwo?.let {
-                    BingoCardView(title = "$nameTwo's card", card = it, player = PlayerSide.TWO)
+                    BingoCardView(title = context.getString(R.string.games_bingo_s_card, nameTwo), card = it, player = PlayerSide.TWO)
                 }
             }
         } else {
@@ -429,22 +489,22 @@ fun BingoScreen(
             Spacer(modifier = Modifier.height(12.dp))
             if (!roundOver && !duelOver) {
                 DuoButton(
-                    text = "Draw a number",
+                    text = stringResource(R.string.games_bingo_draw_a_number),
                     onClick = { drawNumber() },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(modifier = Modifier.height(16.dp))
             }
-            BingoCardView(title = "$nameOne's card", card = cardOne, player = PlayerSide.ONE)
+            BingoCardView(title = stringResource(R.string.games_bingo_s_card, nameOne), card = cardOne, player = PlayerSide.ONE)
             Spacer(modifier = Modifier.height(12.dp))
             BingoCardView(
-                title = if (effectiveMode == GameMode.BOT) "Bot's card" else "$nameTwo's card",
+                title = if (effectiveMode == GameMode.BOT) stringResource(R.string.games_bingo_bot_s_card) else stringResource(R.string.games_bingo_s_card, nameTwo),
                 card = cardTwo,
                 player = PlayerSide.TWO,
             )
             if (roundOver && !duelOver) {
                 Spacer(modifier = Modifier.height(12.dp))
-                DuoButton(text = "Next round", onClick = { nextRound() }, modifier = Modifier.fillMaxWidth())
+                DuoButton(text = stringResource(R.string.games_next_round), onClick = { nextRound() }, modifier = Modifier.fillMaxWidth())
             }
         }
         if (duelOver) {
@@ -459,7 +519,7 @@ fun BingoScreen(
                     winner,
                     displayScoreOne,
                     displayScoreTwo,
-                    "Points: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo.",
+                    context.getString(R.string.games_points_line, nameOne, displayScoreOne, displayScoreTwo, nameTwo),
                 )
             }
         }
@@ -497,7 +557,7 @@ private fun LastDrawnBall(
                 color = colors.ink,
             )
             Text(
-                text = "Numbers drawn: $drawn of 75",
+                text = stringResource(R.string.games_bingo_numbers_drawn_of_75, drawn),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.bodyText,
             )
@@ -548,7 +608,7 @@ private fun BingoCardView(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (isFree) "FREE" else number?.toString().orEmpty(),
+                            text = if (isFree) stringResource(R.string.games_bingo_free) else number?.toString().orEmpty(),
                             style = if (isFree) {
                                 MaterialTheme.typography.titleSmall
                             } else {

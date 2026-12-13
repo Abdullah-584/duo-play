@@ -201,9 +201,11 @@ create trigger profiles_guard
 
 drop policy if exists messages_all on public.messages;
 
+drop policy if exists messages_select on public.messages;
 create policy messages_select on public.messages
     for select using (public.is_pair_member(pair_id));
 
+drop policy if exists messages_insert on public.messages;
 create policy messages_insert on public.messages
     for insert with check (
         sender_id = auth.uid()
@@ -212,10 +214,12 @@ create policy messages_insert on public.messages
 
 -- UPDATE is allowed by policy (a reaction may change) but the
 -- trigger below rejects any change to text / sender / pair.
+drop policy if exists messages_update on public.messages;
 create policy messages_update on public.messages
     for update using (public.is_pair_member(pair_id))
     with check (public.is_pair_member(pair_id));
 
+drop policy if exists messages_delete on public.messages;
 create policy messages_delete on public.messages
     for delete using (sender_id = auth.uid());
 
@@ -248,19 +252,23 @@ create trigger messages_guard
 
 drop policy if exists notes_all on public.notes;
 
+drop policy if exists notes_select on public.notes;
 create policy notes_select on public.notes
     for select using (public.is_pair_member(pair_id));
 
+drop policy if exists notes_insert on public.notes;
 create policy notes_insert on public.notes
     for insert with check (
         author_id = auth.uid()
         and public.is_pair_member(pair_id)
     );
 
+drop policy if exists notes_update on public.notes;
 create policy notes_update on public.notes
     for update using (public.is_pair_member(pair_id))
     with check (public.is_pair_member(pair_id));
 
+drop policy if exists notes_delete on public.notes;
 create policy notes_delete on public.notes
     for delete using (public.is_pair_member(pair_id));
 
@@ -295,6 +303,7 @@ create trigger notes_guard
 -- REVOKE is the second layer.
 
 drop policy if exists daily_challenges_all on public.daily_challenges;
+drop policy if exists daily_challenges_select on public.daily_challenges;
 create policy daily_challenges_select on public.daily_challenges
     for select using (pair_id is null or public.is_pair_member(pair_id));
 
@@ -308,14 +317,17 @@ create policy daily_challenges_select on public.daily_challenges
 -- ---------------------------------------------------------------------------
 
 drop policy if exists treat_requests_all on public.treat_requests;
+drop policy if exists treat_requests_select on public.treat_requests;
 create policy treat_requests_select on public.treat_requests
     for select using (public.is_pair_member(pair_id));
 
 drop policy if exists dare_requests_all on public.dare_requests;
+drop policy if exists dare_requests_select on public.dare_requests;
 create policy dare_requests_select on public.dare_requests
     for select using (public.is_pair_member(pair_id));
 
 drop policy if exists streak_restores_all on public.streak_restores;
+drop policy if exists streak_restores_select on public.streak_restores;
 create policy streak_restores_select on public.streak_restores
     for select using (public.is_pair_member(pair_id));
 
@@ -325,6 +337,7 @@ drop policy if exists hearts_transactions_insert on public.hearts_transactions;
 drop policy if exists hearts_transactions_update on public.hearts_transactions;
 
 drop policy if exists themes_owned_all on public.themes_owned;
+drop policy if exists themes_owned_select on public.themes_owned;
 create policy themes_owned_select on public.themes_owned
     for select using (profile_id = auth.uid());
 

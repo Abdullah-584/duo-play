@@ -9,6 +9,7 @@ import com.duoplay.app.domain.repository.NotesRepository
 import com.duoplay.app.domain.repository.PairingRepository
 import com.duoplay.app.notifications.ReminderScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +23,12 @@ data class NotesUiState(
     val notes: List<Note> = emptyList(),
     val pairId: String? = null,
     val error: String? = null,
+    /**
+     * True when the notes list could not be loaded (Phase 2
+     * item 12): the screen shows "Couldn't load — Retry" instead of
+     * an empty list. Retry is [NotesViewModel.refresh].
+     */
+    val loadError: Boolean = false,
     /**
      * The note whose last save failed, kept so it can be retried
      * (see [NotesViewModel.retryFailedSave]). The editor dialog
@@ -60,21 +67,50 @@ class NotesViewModel @Inject constructor(
             // A fresh read supersedes any earlier save failure: clear
             // both together so the error and the kept failed note
             // never disagree.
-            _state.update { it.copy(loading = true, error = null, failedNote = null) }
-            val pair = pairingRepository.myPair()
+            _state.update { it.copy(loading = true, error = null, failedNote = null, loadError = false) }
+            // A pair/profile read failure must land in loadError,
+            // not escape the launch (crash) or spin forever.
+            val pair: com.duoplay.app.domain.model.Pair?
+            val profileMissingOnline: Boolean
+            try {
+                pair = pairingRepository.myPair()
+                // Online with no readable profile, "no pair" cannot
+                // be trusted (myPair also returns null when its
+                // read fails): load error with Retry, not a pairing
+                // prompt. Offline null pair/profile is legitimate.
+                profileMissingOnline = authRepository.isConfigured() &&
+                    authRepository.currentProfile() == null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(loading = false, loadError = true) }
+                return@launch
+            }
             val pairId = pair?.id ?: "local"
             val onlineConfigured = authRepository.isConfigured()
-            val notes = notesRepository.notes(pairId)
+            // Online with no pair there is nothing to read (the
+            // placeholder id would fail the Result read): the screen
+            // shows the pairing prompt instead. An archived pair's
+            // real id still loads its note history. Offline the
+            // "local" bucket reads as before.
+            val notesResult = if (onlineConfigured && pair == null) {
+                Result.success(emptyList())
+            } else {
+                notesRepository.notes(pairId)
+            }
             _state.update {
                 it.copy(
                     loading = false,
-                    notes = notes,
+                    // A failed load keeps the notes already shown;
+                    // loadError drives the Retry banner.
+                    notes = notesResult.getOrElse { _ -> it.notes },
+                    loadError = notesResult.isFailure || profileMissingOnline,
                     pairId = pairId,
                     onlineConfigured = onlineConfigured,
                     // An archived pair counts as unpaired for NEW
                     // notes: the editor is hidden, but the pair id
                     // above still loads this pair's note history.
-                    needsPairing = onlineConfigured &&
+                    needsPairing = onlineConfigured && !profileMissingOnline &&
                         (pair == null || pair.archivedAtEpochMs != null),
                 )
             }
@@ -104,7 +140,12 @@ class NotesViewModel @Inject constructor(
         if (_state.value.needsPairing) return
         viewModelScope.launch {
             val pairId = _state.value.pairId ?: "local"
-            val authorId = authRepository.currentProfile()?.id.orEmpty()
+            // A failed profile read must not crash the save launch
+            // or lose the note: blank author fails the repository
+            // guard online (error + kept failed note), and is the
+            // existing offline behaviour.
+            val authorId = runCatching { authRepository.currentProfile() }
+                .getOrNull()?.id.orEmpty()
             val now = System.currentTimeMillis()
             val note = Note(
                 id = existing?.id ?: UUID.randomUUID().toString(),

@@ -46,6 +46,13 @@ data class HeartsUiState(
     val dares: List<DareRequest> = emptyList(),
     val message: String? = null,
     val loading: Boolean = true,
+    /**
+     * True when any hearts read failed (Phase 2 item 12): balance /
+     * history / treats / dares on screen may be stale, so screens
+     * show "Couldn't load — Retry" instead of presenting a zero or
+     * empty list as real. Retry is [HeartsViewModel.refresh].
+     */
+    val loadError: Boolean = false,
     /** Restores used this calendar month, for streak-restore pricing. */
     val restoresUsed: Int = 0,
     /** Current profile id; empty when not signed in. */
@@ -127,7 +134,7 @@ class HeartsViewModel @Inject constructor(
 
     fun refresh() {
         viewModelScope.launch {
-            _state.update { it.copy(loading = true) }
+            _state.update { it.copy(loading = true, loadError = false) }
             try {
                 val identity = loadIdentity()
                 if (identity == null) {
@@ -136,27 +143,49 @@ class HeartsViewModel @Inject constructor(
                 }
                 val (profile, pair, partnerId) = identity
                 val pairId = pair?.id
-                val balance = heartsRepository.balance(profile.id)
-                val transactions = heartsRepository.transactions(profile.id)
-                val owned = heartsRepository.ownedThemes(profile.id)
+                // Result reads (Phase 2 item 12): each part that
+                // fails keeps the value already on screen (a failed
+                // balance read must not show 0 hearts) and flags
+                // loadError for the "Couldn't load — Retry" banner.
+                val previous = _state.value
+                val balanceResult = heartsRepository.balance(profile.id)
+                val transactionsResult = heartsRepository.transactions(profile.id)
+                val ownedResult = heartsRepository.ownedThemes(profile.id)
                 val equipped = heartsRepository.equippedTheme(profile.id)
-                val treats = if (pairId != null) heartsRepository.treats(pairId) else emptyList()
-                val dares = if (pairId != null) heartsRepository.dares(pairId) else emptyList()
-                val restoresUsed = if (pairId != null) {
-                    heartsRepository.restoresThisMonth(pairId, StreakRestoreEngine.monthKey(DateUtils.todayString())).size
+                val treatsResult = if (pairId != null) {
+                    heartsRepository.treats(pairId)
                 } else {
-                    0
+                    Result.success(emptyList())
+                }
+                val daresResult = if (pairId != null) {
+                    heartsRepository.dares(pairId)
+                } else {
+                    Result.success(emptyList())
+                }
+                val restoresResult = if (pairId != null) {
+                    heartsRepository.restoresThisMonth(
+                        pairId,
+                        StreakRestoreEngine.monthKey(DateUtils.todayString()),
+                    )
+                } else {
+                    Result.success(emptyList())
                 }
                 _state.update {
                     it.copy(
                         loading = false,
-                        balance = balance,
-                        transactions = transactions,
-                        ownedThemes = owned,
+                        loadError = balanceResult.isFailure ||
+                            transactionsResult.isFailure ||
+                            ownedResult.isFailure ||
+                            treatsResult.isFailure ||
+                            daresResult.isFailure ||
+                            restoresResult.isFailure,
+                        balance = balanceResult.getOrElse { previous.balance },
+                        transactions = transactionsResult.getOrElse { previous.transactions },
+                        ownedThemes = ownedResult.getOrElse { previous.ownedThemes },
                         equippedTheme = equipped,
-                        treats = treats,
-                        dares = dares,
-                        restoresUsed = restoresUsed,
+                        treats = treatsResult.getOrElse { previous.treats },
+                        dares = daresResult.getOrElse { previous.dares },
+                        restoresUsed = restoresResult.getOrNull()?.size ?: previous.restoresUsed,
                         myId = profile.id,
                         pairId = pairId,
                         partnerId = partnerId,
@@ -498,7 +527,13 @@ class HeartsViewModel @Inject constructor(
                 // the bare reason with the claim time, matched by
                 // their UTC date. A bare row can only be attributed
                 // when every done task was claimed.
-                val transactions = heartsRepository.transactions(profile.id)
+                val transactions = heartsRepository.transactions(profile.id).getOrElse {
+                    // The claimed-state gate needs the real ledger;
+                    // without it, do not guess (the server would
+                    // re-verify, but the message would mislead).
+                    setMessage("Couldn't load your hearts history. Check your connection and try again.")
+                    return@launch
+                }
                 val bareTaskClaimsToday = transactions.count { tx ->
                     tx.reason == REASON_DAILY_TASK && utcDateOf(tx.createdAtEpochMs) == date
                 }
@@ -579,7 +614,10 @@ class HeartsViewModel @Inject constructor(
                 // A streak/daily day is a UTC calendar date (Phase 4
                 // date rule).
                 val today = DateUtils.todayString()
-                val streak = streakRepository.streak(pair.id)
+                val streak = streakRepository.streak(pair.id).getOrElse {
+                    setMessage("Couldn't load your streak. Check your connection and try again.")
+                    return@launch
+                }
                 // Nothing to bring back when there was no streak before
                 // the missed day.
                 val previousDays = streak.lastStreakDays
@@ -590,7 +628,13 @@ class HeartsViewModel @Inject constructor(
                 val restoresUsed = heartsRepository.restoresThisMonth(
                     pair.id,
                     StreakRestoreEngine.monthKey(today),
-                ).size
+                ).getOrElse {
+                    // Pricing depends on the real monthly count; a
+                    // failed read must not price it as the first
+                    // restore.
+                    setMessage("Couldn't load your streak restores. Check your connection and try again.")
+                    return@launch
+                }.size
                 val check = StreakRestoreEngine.eligibility(
                     streak.lastPlayedDate,
                     today,

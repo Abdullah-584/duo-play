@@ -74,33 +74,33 @@ class ServerMatchFlowTest {
         // The two phones each pass their own client-generated template
         // id; the server (and the local mirror) ignores it and returns
         // the one active match id for the pair+game.
-        val first = live.createOnlineMatch(record("client-uuid-phone-a")).getOrThrow()
-        val second = live.createOnlineMatch(record("client-uuid-phone-b")).getOrThrow()
+        val first = live.createOnlineMatch(record("client-uuid-phone-a")).getOrThrow().matchId
+        val second = live.createOnlineMatch(record("client-uuid-phone-b")).getOrThrow().matchId
         assertEquals(first, second)
     }
 
     @Test
     fun createReturnsDifferentIdsForDifferentGames() = runBlocking {
         val live = LocalLiveMatchRepository()
-        val ticTacToe = live.createOnlineMatch(record("m1", GameType.TIC_TAC_TOE)).getOrThrow()
-        val connectFour = live.createOnlineMatch(record("m2", GameType.CONNECT_FOUR)).getOrThrow()
+        val ticTacToe = live.createOnlineMatch(record("m1", GameType.TIC_TAC_TOE)).getOrThrow().matchId
+        val connectFour = live.createOnlineMatch(record("m2", GameType.CONNECT_FOUR)).getOrThrow().matchId
         assertNotEquals(ticTacToe, connectFour)
     }
 
     @Test
     fun createReturnsDifferentIdsForDifferentPairs() = runBlocking {
         val live = LocalLiveMatchRepository()
-        val pairOne = live.createOnlineMatch(record("m1", pairId = "pair-1")).getOrThrow()
-        val pairTwo = live.createOnlineMatch(record("m2", pairId = "pair-2")).getOrThrow()
+        val pairOne = live.createOnlineMatch(record("m1", pairId = "pair-1")).getOrThrow().matchId
+        val pairTwo = live.createOnlineMatch(record("m2", pairId = "pair-2")).getOrThrow().matchId
         assertNotEquals(pairOne, pairTwo)
     }
 
     @Test
     fun endThenCreateReturnsNewId() = runBlocking {
         val live = LocalLiveMatchRepository()
-        val first = live.createOnlineMatch(record("m1")).getOrThrow()
+        val first = live.createOnlineMatch(record("m1")).getOrThrow().matchId
         assertTrue(live.endOnlineMatch(first).isSuccess)
-        val second = live.createOnlineMatch(record("m2")).getOrThrow()
+        val second = live.createOnlineMatch(record("m2")).getOrThrow().matchId
         assertNotEquals(first, second)
     }
 
@@ -118,17 +118,17 @@ class ServerMatchFlowTest {
     @Test
     fun rematchFlowEndsOldBeforeNew() = runBlocking {
         val live = LocalLiveMatchRepository()
-        val oldId = live.createOnlineMatch(record("m1")).getOrThrow()
+        val oldId = live.createOnlineMatch(record("m1")).getOrThrow().matchId
         live.sendMove(
             LiveMove("move-a", oldId, "pair-1", "player-one", """{"cell":0}""", 0, 1000L),
         )
         assertTrue(live.endOnlineMatch(oldId).isSuccess)
-        val newId = live.createOnlineMatch(record("m2")).getOrThrow()
+        val newId = live.createOnlineMatch(record("m2")).getOrThrow().matchId
         assertNotEquals(oldId, newId)
         assertEquals(1, live.movesFor(oldId).size)
         assertTrue(live.movesFor(newId).isEmpty())
         // And the new match is the active one from here on.
-        assertEquals(newId, live.createOnlineMatch(record("m3")).getOrThrow())
+        assertEquals(newId, live.createOnlineMatch(record("m3")).getOrThrow().matchId)
     }
 
     /**
@@ -139,8 +139,8 @@ class ServerMatchFlowTest {
     @Test
     fun serverIdDrivesSeedDeterministically() = runBlocking {
         val live = LocalLiveMatchRepository()
-        val id = live.createOnlineMatch(record("m1")).getOrThrow()
-        assertEquals(id, live.createOnlineMatch(record("m2")).getOrThrow())
+        val id = live.createOnlineMatch(record("m1")).getOrThrow().matchId
+        assertEquals(id, live.createOnlineMatch(record("m2")).getOrThrow().matchId)
         assertEquals(OnlineSetup.seedForMatch(id), OnlineSetup.seedForMatch(id))
         assertNotEquals(OnlineSetup.seedForMatch(id), OnlineSetup.seedForMatch("another-match-id"))
     }
@@ -148,7 +148,7 @@ class ServerMatchFlowTest {
     @Test
     fun movesUseReturnedServerId() = runBlocking {
         val live = LocalLiveMatchRepository()
-        val serverId = live.createOnlineMatch(record("client-template-id")).getOrThrow()
+        val serverId = live.createOnlineMatch(record("client-template-id")).getOrThrow().matchId
         assertNotEquals("client-template-id", serverId)
         live.sendMove(
             LiveMove("move-a", serverId, "pair-1", "player-one", """{"cell":0}""", 0, 1000L),
@@ -217,7 +217,7 @@ class ServerMatchFlowTest {
         // The one-row-per-game plan is unchanged by the server id: the
         // finished record takes the start row's (server) id.
         val live = LocalLiveMatchRepository()
-        val serverId = live.createOnlineMatch(record("template")).getOrThrow()
+        val serverId = live.createOnlineMatch(record("template")).getOrThrow().matchId
         val finished = finishedRecord("fresh-client-id", "player-one")
         val plan = OnlineMatchRecorder.planResult(finished, GameMode.ONLINE, serverId)
         assertTrue(plan.updateExisting)

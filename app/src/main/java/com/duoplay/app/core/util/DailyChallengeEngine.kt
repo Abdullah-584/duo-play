@@ -1,23 +1,36 @@
 package com.duoplay.app.core.util
 
+import com.duoplay.app.data.content.CardKind
+import com.duoplay.app.data.content.CoupleQuizBank
+import com.duoplay.app.data.content.DrawWordBank
+import com.duoplay.app.domain.engine.BattleshipEngine
+import com.duoplay.app.domain.engine.BattleshipState
 import com.duoplay.app.domain.engine.BingoCard
 import com.duoplay.app.domain.engine.CheckerPiece
 import com.duoplay.app.domain.engine.CheckersState
 import com.duoplay.app.domain.engine.ConnectFourState
+import com.duoplay.app.domain.engine.DrawAndGuessEngine
+import com.duoplay.app.domain.engine.EconomyServerRules
 import com.duoplay.app.domain.engine.DotsAndBoxesState
 import com.duoplay.app.domain.engine.GomokuState
 import com.duoplay.app.domain.engine.HangmanState
 import com.duoplay.app.domain.engine.MemoryCard
 import com.duoplay.app.domain.engine.MemoryMatchState
+import com.duoplay.app.domain.engine.PlacedShip
+import com.duoplay.app.domain.engine.ReactionPhase
 import com.duoplay.app.domain.engine.ReversiState
 import com.duoplay.app.domain.engine.RpsChoice
 import com.duoplay.app.domain.engine.RpsState
+import com.duoplay.app.domain.engine.ShipType
+import com.duoplay.app.domain.engine.ShotResult
 import com.duoplay.app.domain.engine.TicTacToeState
 import com.duoplay.app.domain.model.DailyChallenge
 import com.duoplay.app.domain.model.DailyTask
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.PlayerId
+import java.util.Base64
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /**
@@ -154,11 +167,18 @@ object DailyChallengeEngine {
         ),
     )
 
-    /** The daily challenge for [date] (yyyy-MM-dd). XP reward is 50-150. */
+    /**
+     * The daily challenge for [date] (yyyy-MM-dd). XP reward is
+     * 50-150, derived deterministically with
+     * [EconomyServerRules.derivedDailyXpAmount] (FNV-1a) so
+     * migration_phase8 can enforce the same amount server-side;
+     * template selection is unchanged.
+     */
     fun challengeFor(date: String): DailyChallenge {
         val random = Random(seedFor(date))
         val template = CHALLENGES[random.nextInt(CHALLENGES.size)]
-        val xpReward = 50 + random.nextInt(11) * 10
+        // "challenge" is always a valid kind, so this never falls back.
+        val xpReward = EconomyServerRules.derivedDailyXpAmount("challenge", date) ?: 50
         return DailyChallenge(
             id = "daily-$date",
             date = date,
@@ -172,7 +192,14 @@ object DailyChallengeEngine {
         )
     }
 
-    /** Exactly three daily tasks for [date] (yyyy-MM-dd). XP reward is 50-100 each. */
+    /**
+     * Exactly three daily tasks for [date] (yyyy-MM-dd). XP reward
+     * is 50-100 each, derived deterministically with
+     * [EconomyServerRules.derivedDailyXpAmount] (FNV-1a) under the
+     * same kind the claim sends ("task:daily-<date>-task-N"), so
+     * migration_phase8 can enforce the same amount server-side;
+     * the shuffle/template selection is unchanged.
+     */
     fun tasksFor(date: String): List<DailyTask> {
         val random = Random(seedFor(date) + 1L)
         val picked = TASKS.shuffled(random).take(3)
@@ -185,7 +212,12 @@ object DailyChallengeEngine {
                 gameType = template.gameType,
                 targetCount = template.targetCount,
                 progress = 0,
-                xpReward = 50 + random.nextInt(6) * 10,
+                // The generated kind is always valid for its date,
+                // so this never falls back.
+                xpReward = EconomyServerRules.derivedDailyXpAmount(
+                    "task:daily-$date-task-${index + 1}",
+                    date,
+                ) ?: 50,
                 isDone = false,
                 taskType = template.taskType,
             )
@@ -614,6 +646,559 @@ object GameBoardSnapshot {
             parts[1].split(",").map { it.toIntOrNull() ?: return null }.toSet()
         }
         return runCatching { BingoCard(numbers = numbers, marked = marked) }.getOrNull()
+    }
+
+
+    // ------------------------------------------------------------------
+    // Phase 3 (programme v2) item 1: the five boards that used to lose
+    // their state on rotation / process death — Sea Battle, Couple
+    // Quiz, Draw and Guess, Reaction and Word Duel.
+    //
+    // Unlike the ten boards above, these screens keep their local game
+    // in several fields (board + phase + scores + round + selections),
+    // so each snapshot below is one holder data class carrying the
+    // FULL local state, encoded to one String for rememberSaveable.
+    // In ONLINE mode the move list stays the source of truth: the
+    // screens keep folding online moves into their separate online
+    // state (Sea Battle folds into BattleshipBoard.state, exactly as
+    // Tic Tac Toe folds into its saved board), so a restored snapshot
+    // never fights the fold — it only preserves the local game and
+    // the shared display fields until the fold replays.
+    //
+    // Timer choices (restore never resurrects a stale running clock):
+    //  - Draw and Guess: the local countdown restores PAUSED
+    //    (timerRunning = false) with the seconds left preserved; the
+    //    screen shows a Resume button. An in-progress stroke is
+    //    merged into the finished strokes instead of being dropped.
+    //  - Reaction: a round saved in READY or GO restores to WAITING
+    //    (ready to start the attempt again, same attempt player,
+    //    scores and round winners kept); the green timestamp is not
+    //    stored at all, so no reaction time can be measured against
+    //    a pre-rotation clock. botPlaying restores false.
+    //  - Word Duel: botThinking restores false (the bot effect
+    //    re-runs on restore when it is the bot's round).
+    // Free text (guess, message, custom dare) is Base64url-encoded so
+    // it can never break the colon/comma format, capped at 2000 chars
+    // on encode so one field cannot blow the saved-state bundle.
+    // ------------------------------------------------------------------
+
+    private fun boolChar(value: Boolean): Char = if (value) '1' else '0'
+
+    private fun boolFromChar(ch: Char): Boolean? = when (ch) {
+        '1' -> true
+        '0' -> false
+        else -> null
+    }
+
+    /** Parses exactly [count] comma-separated ints, or null. */
+    private fun parseInts(raw: String, count: Int): List<Int>? {
+        val parts = raw.split(",")
+        if (parts.size != count) return null
+        return parts.map { it.toIntOrNull() ?: return null }
+    }
+
+    /** Parses a comma-separated int list; empty string means empty list. */
+    private fun parseIntList(raw: String): List<Int>? {
+        if (raw.isEmpty()) return emptyList()
+        return raw.split(",").map { it.toIntOrNull() ?: return null }
+    }
+
+    private fun encodeText(text: String): String =
+        "t" + Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(text.take(2000).toByteArray(Charsets.UTF_8))
+
+    private fun decodeText(raw: String): String? {
+        if (!raw.startsWith("t") || raw.length > 4000) return null
+        val bytes = runCatching {
+            Base64.getUrlDecoder().decode(raw.drop(1))
+        }.getOrNull() ?: return null
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    // ---- Sea Battle ---------------------------------------------------
+
+    enum class BattleshipPhase { PLACING_ONE, PLACING_TWO, FIRING }
+
+    /** Full local Sea Battle state: engine board plus screen phase/scores. */
+    data class BattleshipBoard(
+        val state: BattleshipState = BattleshipState(),
+        val phase: BattleshipPhase = BattleshipPhase.PLACING_ONE,
+        val placingIndex: Int = 0,
+        val horizontal: Boolean = true,
+        val lastShot: ShotResult? = null,
+        val scoreOne: Int = 0,
+        val scoreTwo: Int = 0,
+    )
+
+    private fun encodeShots(shots: Set<Pair<Int, Int>>): String =
+        (0 until 100).joinToString("") { index ->
+            if ((index / 10 to index % 10) in shots) "1" else "0"
+        }
+
+    private fun decodeShots(raw: String): Set<Pair<Int, Int>>? {
+        val bits = decodeBools(raw, 100) ?: return null
+        return bits.mapIndexedNotNull { index, shot ->
+            if (shot) index / 10 to index % 10 else null
+        }.toSet()
+    }
+
+    private fun encodeShips(ships: List<PlacedShip>): String =
+        ships.joinToString("|") { ship ->
+            "${ship.type.ordinal},${ship.row},${ship.col},${boolChar(ship.horizontal)}"
+        }
+
+    private fun decodeShips(raw: String): List<PlacedShip>? {
+        if (raw.isEmpty()) return emptyList()
+        val entries = raw.split("|")
+        if (entries.size > ShipType.entries.size) return null
+        val ships = entries.map { entry ->
+            val nums = parseInts(entry, 4) ?: return null
+            val type = ShipType.entries.getOrNull(nums[0]) ?: return null
+            val horizontal = when (nums[3]) {
+                1 -> true
+                0 -> false
+                else -> return null
+            }
+            PlacedShip(type, nums[1], nums[2], horizontal)
+        }
+        // A partial fleet is legal mid-placement; duplicates, ships off
+        // the board and overlaps are not.
+        if (ships.map { it.type }.toSet().size != ships.size) return null
+        val cells = ships.flatMap { it.cells() }
+        if (cells.any { (row, col) -> row !in 0..9 || col !in 0..9 }) return null
+        if (cells.toSet().size != cells.size) return null
+        return ships
+    }
+
+    fun encodeBattleship(board: BattleshipBoard): String =
+        "bat:${encodeShots(board.state.shotsOne)}:${encodeShots(board.state.shotsTwo)}:" +
+            "${encodeShips(board.state.shipsOne)}:${encodeShips(board.state.shipsTwo)}:" +
+            "${playerChar(board.state.currentPlayer)}:${playerChar(board.state.winner)}:" +
+            "${board.phase.ordinal},${board.placingIndex},${boolChar(board.horizontal)}," +
+            "${board.lastShot?.ordinal ?: -1},${board.scoreOne},${board.scoreTwo}"
+
+    fun decodeBattleship(raw: String): BattleshipBoard? {
+        val parts = splitOrNull(raw, "bat:", 7) ?: return null
+        val shotsOne = decodeShots(parts[0]) ?: return null
+        val shotsTwo = decodeShots(parts[1]) ?: return null
+        val shipsOne = decodeShips(parts[2]) ?: return null
+        val shipsTwo = decodeShips(parts[3]) ?: return null
+        val current = playerFromChar(parts[4].singleOrNull() ?: return null) ?: return null
+        val winnerChar = parts[5].singleOrNull() ?: return null
+        if (winnerChar !in listOf('1', '2', '.')) return null
+        val winner = playerFromChar(winnerChar)
+        val nums = parseInts(parts[6], 6) ?: return null
+        val phase = BattleshipPhase.entries.getOrNull(nums[0]) ?: return null
+        if (nums[1] !in 0 until ShipType.entries.size) return null
+        val horizontal = when (nums[2]) {
+            1 -> true
+            0 -> false
+            else -> return null
+        }
+        val lastShot = if (nums[3] == -1) null
+            else ShotResult.entries.getOrNull(nums[3]) ?: return null
+        if (nums[4] !in 0..1000 || nums[5] !in 0..1000) return null
+        val state = BattleshipState(
+            shotsOne = shotsOne,
+            shotsTwo = shotsTwo,
+            shipsOne = shipsOne,
+            shipsTwo = shipsTwo,
+            currentPlayer = current,
+            winner = winner,
+        )
+        // The stored winner must agree with the board, or the snapshot
+        // is corrupt and the game restarts instead of showing a
+        // finished board that never finished.
+        if (BattleshipEngine().winner(state) != winner) return null
+        return BattleshipBoard(
+            state = state,
+            phase = phase,
+            placingIndex = nums[1],
+            horizontal = horizontal,
+            lastShot = lastShot,
+            scoreOne = nums[4],
+            scoreTwo = nums[5],
+        )
+    }
+
+    // ---- Couple Quiz --------------------------------------------------
+
+    enum class CoupleSubMode { QUIZ, TRUTH_DARE }
+    enum class CoupleQuizPhase { PLAYER_ONE, PLAYER_TWO }
+
+    /**
+     * Full local Couple Quiz state. Questions are stored as bank ids
+     * (the screen maps them back to CoupleQuizBank entries), so the
+     * same ten questions come back after rotation instead of a fresh
+     * shuffle that no longer matches the saved answers.
+     */
+    data class CoupleQuizBoard(
+        val subMode: CoupleSubMode = CoupleSubMode.QUIZ,
+        val questionIds: List<Int> = emptyList(),
+        val index: Int = 0,
+        val answersOne: List<Int> = emptyList(),
+        val answersTwo: List<Int> = emptyList(),
+        val phase: CoupleQuizPhase = CoupleQuizPhase.PLAYER_ONE,
+        val scoreOne: Int = 0,
+        val scoreTwo: Int = 0,
+        val quizDone: Boolean = false,
+        val cardFilter: CardKind? = null,
+        val cardIndex: Int = 0,
+        val revealed: Boolean = false,
+        val customDare: String = "",
+    )
+
+    fun encodeCoupleQuiz(board: CoupleQuizBoard): String =
+        "cqz:${board.subMode.ordinal}:${board.questionIds.joinToString(",")}:" +
+            "${board.index},${board.phase.ordinal},${board.scoreOne},${board.scoreTwo}," +
+            "${boolChar(board.quizDone)}:" +
+            "${board.answersOne.joinToString(",")}:${board.answersTwo.joinToString(",")}:" +
+            "${board.cardFilter?.ordinal ?: -1},${board.cardIndex},${boolChar(board.revealed)}:" +
+            encodeText(board.customDare)
+
+    fun decodeCoupleQuiz(raw: String): CoupleQuizBoard? {
+        val parts = splitOrNull(raw, "cqz:", 7) ?: return null
+        val subMode = CoupleSubMode.entries.getOrNull(parts[0].toIntOrNull() ?: return null)
+            ?: return null
+        val questionIds = parseIntList(parts[1]) ?: return null
+        if (questionIds.isEmpty() || questionIds.size > CoupleQuizBank.questions.size) return null
+        if (questionIds.toSet().size != questionIds.size) return null
+        val questions = questionIds.map { id ->
+            CoupleQuizBank.questions.firstOrNull { it.id == id } ?: return null
+        }
+        val nums = parseInts(parts[2], 5) ?: return null
+        val index = nums[0]
+        if (index !in questions.indices) return null
+        val phase = CoupleQuizPhase.entries.getOrNull(nums[1]) ?: return null
+        if (nums[2] !in 0..questions.size || nums[3] !in 0..questions.size) return null
+        val quizDone = when (nums[4]) {
+            1 -> true
+            0 -> false
+            else -> return null
+        }
+        val answersOne = parseIntList(parts[3]) ?: return null
+        val answersTwo = parseIntList(parts[4]) ?: return null
+        // Answer flow invariant: player ONE answers first each
+        // question, so answersOne is answersTwo or one ahead, and the
+        // phase/index must agree with how many answers exist.
+        val flowOk = if (quizDone) {
+            answersOne.size == questions.size && answersTwo.size == questions.size
+        } else if (phase == CoupleQuizPhase.PLAYER_ONE) {
+            answersOne.size == index && answersTwo.size == index
+        } else {
+            answersOne.size == index + 1 && answersTwo.size == index
+        }
+        if (!flowOk) return null
+        val choicesOk = answersOne.withIndex().all { (i, choice) ->
+            choice in questions[i].options.indices
+        } && answersTwo.withIndex().all { (i, choice) ->
+            choice in questions[i].options.indices
+        }
+        if (!choicesOk) return null
+        val cardNums = parseInts(parts[5], 3) ?: return null
+        val cardFilter = if (cardNums[0] == -1) null
+            else CardKind.entries.getOrNull(cardNums[0]) ?: return null
+        if (cardNums[1] !in 0..1000) return null
+        val revealed = when (cardNums[2]) {
+            1 -> true
+            0 -> false
+            else -> return null
+        }
+        val customDare = decodeText(parts[6]) ?: return null
+        return CoupleQuizBoard(
+            subMode = subMode,
+            questionIds = questionIds,
+            index = index,
+            answersOne = answersOne,
+            answersTwo = answersTwo,
+            phase = phase,
+            scoreOne = nums[2],
+            scoreTwo = nums[3],
+            quizDone = quizDone,
+            cardFilter = cardFilter,
+            cardIndex = cardNums[1],
+            revealed = revealed,
+            customDare = customDare,
+        )
+    }
+
+    // ---- Draw and Guess -----------------------------------------------
+
+    /**
+     * Full local Draw and Guess state. Strokes reuse the online
+     * stroke type (points normalised to 0..1000, ARGB colour, width)
+     * so the same drawing renders at any canvas size after rotation.
+     */
+    data class DrawAndGuessBoard(
+        val word: String,
+        val strokes: List<DrawAndGuessEngine.DrawOnlineStroke> = emptyList(),
+        val currentStroke: DrawAndGuessEngine.DrawOnlineStroke? = null,
+        val brushColorArgb: Int = -16777216, // Color.Black
+        val brushSize: Float = 8f,
+        val guess: String = "",
+        val timeLeft: Int = 60,
+        val round: Int = 1,
+        val scoreOne: Int = 0,
+        val scoreTwo: Int = 0,
+        val message: String = "",
+        val roundOver: Boolean = false,
+        val timerRunning: Boolean = true,
+    )
+
+    /**
+     * Downsamples a stroke to at most 250 points for the snapshot: a
+     * long drag can produce thousands of points, and the saved-state
+     * bundle is size-limited. 250 points render visually identical.
+     */
+    private fun snapshotPoints(
+        points: List<Pair<Float, Float>>,
+    ): List<Pair<Int, Int>> {
+        if (points.isEmpty()) return emptyList()
+        val step = maxOf(1, points.size / 250)
+        val picked = points.filterIndexed { index, _ -> index % step == 0 }
+            .map { (x, y) ->
+                x.roundToInt().coerceIn(0, 1000) to y.roundToInt().coerceIn(0, 1000)
+            }
+        val last = points.last().let { (x, y) ->
+            x.roundToInt().coerceIn(0, 1000) to y.roundToInt().coerceIn(0, 1000)
+        }
+        return if (picked.lastOrNull() == last) picked else picked + last
+    }
+
+    private fun encodeStroke(stroke: DrawAndGuessEngine.DrawOnlineStroke): String {
+        val points = snapshotPoints(stroke.points)
+            .joinToString("-") { (x, y) -> "$x.$y" }
+        return "${stroke.colorArgb},${(stroke.width * 10).roundToInt()},$points"
+    }
+
+    private fun decodeStroke(raw: String): DrawAndGuessEngine.DrawOnlineStroke? {
+        val fields = raw.split(",", limit = 3)
+        if (fields.size != 3) return null
+        val colorArgb = fields[0].toIntOrNull() ?: return null
+        val widthTenths = fields[1].toIntOrNull() ?: return null
+        if (widthTenths !in 10..300) return null
+        if (fields[2].isEmpty()) return null
+        val pointParts = fields[2].split("-")
+        if (pointParts.size > 251) return null
+        val points = pointParts.map { part ->
+            val coords = part.split(".")
+            if (coords.size != 2) return null
+            val x = coords[0].toIntOrNull() ?: return null
+            val y = coords[1].toIntOrNull() ?: return null
+            if (x !in 0..1000 || y !in 0..1000) return null
+            x.toFloat() to y.toFloat()
+        }
+        return DrawAndGuessEngine.DrawOnlineStroke(
+            points = points,
+            colorArgb = colorArgb,
+            width = widthTenths / 10f,
+        )
+    }
+
+    fun encodeDrawAndGuess(board: DrawAndGuessBoard): String =
+        "dag:${board.word}:" +
+            "${board.strokes.take(200).joinToString("|") { encodeStroke(it) }}:" +
+            "${board.currentStroke?.let { encodeStroke(it) } ?: "-"}:" +
+            "${board.brushColorArgb},${(board.brushSize * 10).roundToInt()}:" +
+            "${encodeText(board.guess)}:" +
+            "${board.timeLeft},${board.round},${board.scoreOne},${board.scoreTwo}:" +
+            "${encodeText(board.message)}:" +
+            "${boolChar(board.roundOver)},${boolChar(board.timerRunning)}"
+
+    fun decodeDrawAndGuess(raw: String): DrawAndGuessBoard? {
+        val parts = splitOrNull(raw, "dag:", 8) ?: return null
+        val word = parts[0]
+        if (word !in DrawWordBank.words) return null
+        val strokes = if (parts[1].isEmpty()) {
+            emptyList()
+        } else {
+            val entries = parts[1].split("|")
+            if (entries.size > 200) return null
+            entries.map { decodeStroke(it) ?: return null }
+        }
+        val currentStroke = if (parts[2] == "-") null
+            else decodeStroke(parts[2]) ?: return null
+        val brush = parseInts(parts[3], 2) ?: return null
+        if (brush[1] !in 10..300) return null
+        val guess = decodeText(parts[4]) ?: return null
+        val nums = parseInts(parts[5], 4) ?: return null
+        if (nums[0] !in 0..60 || nums[1] !in 1..4) return null
+        if (nums[2] !in 0..100000 || nums[3] !in 0..100000) return null
+        val message = decodeText(parts[6]) ?: return null
+        val flags = parts[7].split(",")
+        if (flags.size != 2) return null
+        val roundOver = boolFromChar(flags[0].singleOrNull() ?: return null) ?: return null
+        // The saved timer flag is validated but never restored as
+        // running: the countdown restores paused (see header) and the
+        // screen's Resume button restarts it from timeLeft.
+        boolFromChar(flags[1].singleOrNull() ?: return null) ?: return null
+        return DrawAndGuessBoard(
+            word = word,
+            // The in-progress stroke joins the finished strokes: the
+            // drag that was drawing it ended with the rotation.
+            strokes = if (currentStroke != null) strokes + currentStroke else strokes,
+            currentStroke = null,
+            brushColorArgb = brush[0],
+            brushSize = brush[1] / 10f,
+            guess = guess,
+            timeLeft = nums[0],
+            round = nums[1],
+            scoreOne = nums[2],
+            scoreTwo = nums[3],
+            message = message,
+            roundOver = roundOver,
+            timerRunning = false,
+        )
+    }
+
+    // ---- Reaction -----------------------------------------------------
+
+    /** Full local Reaction state. The green timestamp is never stored. */
+    data class ReactionBoard(
+        val phase: ReactionPhase = ReactionPhase.WAITING,
+        val roundWinners: List<PlayerId?> = emptyList(),
+        val scoreOne: Int = 0,
+        val scoreTwo: Int = 0,
+        val attemptPlayer: PlayerId = PlayerId.ONE,
+        val timeOneMs: Long? = null,
+        val timeTwoMs: Long? = null,
+        val lastTimeMs: Long? = null,
+        val message: String = "Tap Start to begin round 1.",
+        val botPlaying: Boolean = false,
+    )
+
+    fun encodeReaction(board: ReactionBoard): String =
+        "rea:${board.phase.ordinal}:${encodeCells(board.roundWinners)}:" +
+            "${playerChar(board.attemptPlayer)}:${board.scoreOne},${board.scoreTwo}:" +
+            "${board.timeOneMs ?: -1},${board.timeTwoMs ?: -1},${board.lastTimeMs ?: -1}:" +
+            "${encodeText(board.message)}:${boolChar(board.botPlaying)}"
+
+    fun decodeReaction(raw: String): ReactionBoard? {
+        val parts = splitOrNull(raw, "rea:", 7) ?: return null
+        val phase = ReactionPhase.entries.getOrNull(parts[0].toIntOrNull() ?: return null)
+            ?: return null
+        if (parts[1].length > 500) return null
+        if (parts[1].any { it != '.' && it != '1' && it != '2' }) return null
+        val roundWinners = parts[1].map {
+            when (it) {
+                '1' -> PlayerId.ONE
+                '2' -> PlayerId.TWO
+                else -> null
+            }
+        }
+        val attemptPlayer = playerFromChar(parts[2].singleOrNull() ?: return null)
+            ?: return null
+        val scores = parseInts(parts[3], 2) ?: return null
+        // Scores are exactly the round-winner counts (finishRound
+        // increments both together); anything else is corrupt.
+        if (scores[0] != roundWinners.count { it == PlayerId.ONE }) return null
+        if (scores[1] != roundWinners.count { it == PlayerId.TWO }) return null
+        val times = parts[4].split(",")
+        if (times.size != 3) return null
+        val parsedTimes = times.map { token ->
+            val value = token.toLongOrNull() ?: return null
+            if (value == -1L) null
+            else if (value in 0..3600000L) value
+            else return null
+        }
+        val message = decodeText(parts[5]) ?: return null
+        boolFromChar(parts[6].singleOrNull() ?: return null) ?: return null
+        // READY/GO restore to WAITING (see header): the attempt starts
+        // again from Start, with scores, winners and the attempt
+        // player kept. The stale "wait for green" message goes too.
+        val interrupted = phase == ReactionPhase.READY || phase == ReactionPhase.GO
+        return ReactionBoard(
+            phase = if (interrupted) ReactionPhase.WAITING else phase,
+            roundWinners = roundWinners,
+            scoreOne = scores[0],
+            scoreTwo = scores[1],
+            attemptPlayer = attemptPlayer,
+            timeOneMs = parsedTimes[0],
+            timeTwoMs = parsedTimes[1],
+            lastTimeMs = parsedTimes[2],
+            message = if (interrupted) {
+                "Tap Start to continue round ${roundWinners.size + 1}."
+            } else {
+                message
+            },
+            botPlaying = false,
+        )
+    }
+
+    // ---- Word Duel ----------------------------------------------------
+
+    enum class WordSubMode { WORDLE, SCRAMBLE }
+
+    /** Full local Word Duel state (both sub-modes). */
+    data class WordDuelBoard(
+        val subMode: WordSubMode = WordSubMode.WORDLE,
+        val answer: String,
+        val scrambleWord: String,
+        val scrambled: String,
+        val guess: String = "",
+        val guesses: List<String> = emptyList(),
+        val attempts: Int = 0,
+        val round: Int = 1,
+        val scoreOne: Int = 0,
+        val scoreTwo: Int = 0,
+        val message: String = "",
+        val roundOver: Boolean = false,
+        val botThinking: Boolean = false,
+    )
+
+    fun encodeWordDuel(board: WordDuelBoard): String =
+        "wdu:${board.subMode.ordinal}:${board.answer}:${board.scrambleWord}:" +
+            "${board.scrambled}:${encodeText(board.guess)}:" +
+            "${board.guesses.joinToString(",")}:" +
+            // Attempts cap at 100 on encode (scramble tries are
+            // unlimited; past 6 they score 0 anyway) so a long
+            // scramble can never encode into a corrupt snapshot.
+            "${board.attempts.coerceAtMost(100)},${board.round},${board.scoreOne},${board.scoreTwo}:" +
+            "${encodeText(board.message)}:" +
+            "${boolChar(board.roundOver)},${boolChar(board.botThinking)}"
+
+    fun decodeWordDuel(raw: String): WordDuelBoard? {
+        val parts = splitOrNull(raw, "wdu:", 9) ?: return null
+        val subMode = WordSubMode.entries.getOrNull(parts[0].toIntOrNull() ?: return null)
+            ?: return null
+        val answer = parts[1]
+        if (answer.length != 5 || answer.any { !it.isLetter() }) return null
+        val scrambleWord = parts[2]
+        val scrambled = parts[3]
+        if (scrambleWord.length !in 3..15 || scrambleWord.any { !it.isLetter() }) return null
+        if (scrambled.length != scrambleWord.length ||
+            scrambled.lowercase().toList().sorted() != scrambleWord.lowercase().toList().sorted()
+        ) return null
+        val guess = decodeText(parts[4]) ?: return null
+        val guesses = if (parts[5].isEmpty()) emptyList() else parts[5].split(",")
+        if (guesses.size > 6) return null
+        if (guesses.any { it.length != 5 || it.any { ch -> !ch.isLetter() } }) return null
+        val nums = parseInts(parts[6], 4) ?: return null
+        if (nums[0] !in 0..100 || nums[1] !in 1..6) return null
+        if (nums[2] !in 0..100000 || nums[3] !in 0..100000) return null
+        val message = decodeText(parts[7]) ?: return null
+        val flags = parts[8].split(",")
+        if (flags.size != 2) return null
+        val roundOver = boolFromChar(flags[0].singleOrNull() ?: return null) ?: return null
+        boolFromChar(flags[1].singleOrNull() ?: return null) ?: return null
+        return WordDuelBoard(
+            subMode = subMode,
+            answer = answer,
+            scrambleWord = scrambleWord,
+            scrambled = scrambled,
+            guess = guess,
+            guesses = guesses,
+            attempts = nums[0],
+            round = nums[1],
+            scoreOne = nums[2],
+            scoreTwo = nums[3],
+            message = message,
+            roundOver = roundOver,
+            // The bot effect re-runs on restore when it is the bot's
+            // round; a restored "thinking" flag could otherwise leave
+            // the input disabled with no bot ever moving.
+            botThinking = false,
+        )
     }
 
 }

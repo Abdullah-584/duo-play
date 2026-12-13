@@ -1,6 +1,8 @@
 package com.duoplay.app.data.repository
 
+import com.duoplay.app.core.util.DateUtils
 import com.duoplay.app.core.util.SupabaseIdGuard
+import com.duoplay.app.core.util.readResult
 import com.duoplay.app.data.local.PreferencesStore
 import com.duoplay.app.data.remote.SupabaseClientProvider
 import com.duoplay.app.data.remote.SupabaseConfig
@@ -37,8 +39,11 @@ import kotlinx.serialization.Serializable
  * dare_requests, streak_restores) and profiles.hearts_balance.
  *
  * Used only when [SupabaseConfig.isConfigured] is true (see [AppModule]).
- * When Supabase is unconfigured writes fail gracefully with
- * [Result.failure] and reads return empty results instead of crashing.
+ * Writes fail gracefully with [Result.failure]; the list/balance
+ * reads are Result reads (Phase 2 item 12) — unconfigured,
+ * placeholder id, or a network/RLS error is [Result.failure], never
+ * 0 or an empty list. ([equippedTheme] is device-local preferences
+ * and stays a plain read.)
  *
  * Phase 3 — every write goes through a SECURITY DEFINER server
  * function (supabase/migration_phase3.sql) via PostgREST rpc. The
@@ -99,7 +104,8 @@ import kotlinx.serialization.Serializable
  * Id guards (see [SupabaseIdGuard]): every method rejects placeholder
  * profile / pair ids ("local", "player_one", ...) before touching
  * Supabase — the hearts tables use uuid foreign keys. Reads with a
- * placeholder id return 0 / empty results instead of querying.
+ * placeholder id fail instead of querying (callers gate on pairing /
+ * sign-in).
  */
 @Singleton
 class SupabaseHeartsRepository @Inject constructor(
@@ -168,22 +174,52 @@ class SupabaseHeartsRepository @Inject constructor(
             throw mapEconomyError(e)
         }
 
-    override suspend fun balance(profileId: String): Int {
-        if (SupabaseIdGuard.isPlaceholder(profileId)) return 0
-        val supabase = client() ?: return 0
-        return runCatching { profileBalance(supabase, profileId) }.getOrDefault(0)
+    private fun placeholderId(what: String): IllegalStateException =
+        IllegalStateException("$what is a placeholder id; pair or sign in first instead of reading hearts for it.")
+
+    /**
+     * Phase 3 (programme v2): a daily claim must name a real item
+     * for a claimable date (today/yesterday UTC, real task ids
+     * only — see [EconomyServerRules.isClaimableDailyDate] and
+     * [EconomyServerRules.isValidDailyKindForDate]). The server
+     * historically accepted any non-future date and any task id,
+     * each a fresh once-per-day key; this stops an honest/buggy
+     * client from sending those, and migration_phase8 must enforce
+     * the same window server-side.
+     */
+    private fun requireClaimableDaily(kind: String, date: String) {
+        requireClaimableDailyDate(date)
+        if (!EconomyServerRules.isValidDailyKindForDate(kind, date)) {
+            throw IllegalArgumentException("Invalid daily kind: $kind")
+        }
     }
 
-    override suspend fun transactions(profileId: String, limit: Int): List<HeartTransaction> {
-        if (SupabaseIdGuard.isPlaceholder(profileId)) return emptyList()
-        val supabase = client() ?: return emptyList()
-        return runCatching {
+    private fun requireClaimableDailyDate(date: String) {
+        if (!EconomyServerRules.isClaimableDailyDate(date, DateUtils.todayString())) {
+            throw IllegalArgumentException("That daily reward is no longer claimable.")
+        }
+    }
+
+    override suspend fun balance(profileId: String): Result<Int> {
+        if (SupabaseIdGuard.isPlaceholder(profileId)) {
+            return Result.failure(placeholderId("profileId"))
+        }
+        val supabase = client() ?: return Result.failure(notConfigured())
+        return readResult { profileBalance(supabase, profileId) }
+    }
+
+    override suspend fun transactions(profileId: String, limit: Int): Result<List<HeartTransaction>> {
+        if (SupabaseIdGuard.isPlaceholder(profileId)) {
+            return Result.failure(placeholderId("profileId"))
+        }
+        val supabase = client() ?: return Result.failure(notConfigured())
+        return readResult {
             supabase.from("hearts_transactions").select {
                 filter { eq("profile_id", profileId) }
                 order("created_at_epoch_ms", Order.DESCENDING)
                 limit(limit.toLong())
             }.decodeList<HeartTransaction>()
-        }.getOrDefault(emptyList())
+        }
     }
 
     override suspend fun award(
@@ -248,9 +284,7 @@ class SupabaseHeartsRepository @Inject constructor(
         runCatching {
             SupabaseIdGuard.requireReal(profileId, "profileId").getOrThrow()
             SupabaseIdGuard.requireReal(pairId, "pairId").getOrThrow()
-            if (!EconomyServerRules.isValidDailyKind(kind)) {
-                throw IllegalArgumentException("Invalid daily kind: $kind")
-            }
+            requireClaimableDaily(kind, date)
             val supabase = client() ?: throw notConfigured()
             callEconomy {
                 supabase.postgrest.rpc(
@@ -300,9 +334,7 @@ class SupabaseHeartsRepository @Inject constructor(
         runCatching {
             SupabaseIdGuard.requireReal(profileId, "profileId").getOrThrow()
             SupabaseIdGuard.requireReal(pairId, "pairId").getOrThrow()
-            if (!EconomyServerRules.isValidDailyKind(kind)) {
-                throw IllegalArgumentException("Invalid daily kind: $kind")
-            }
+            requireClaimableDaily(kind, date)
             if (!EconomyServerRules.isValidDailyXp(kind, xp)) {
                 throw IllegalArgumentException("Invalid daily XP: $xp for kind $kind")
             }
@@ -335,6 +367,7 @@ class SupabaseHeartsRepository @Inject constructor(
         runCatching {
             SupabaseIdGuard.requireReal(profileId, "profileId").getOrThrow()
             SupabaseIdGuard.requireReal(pairId, "pairId").getOrThrow()
+            requireClaimableDailyDate(date)
             val supabase = client() ?: throw notConfigured()
             callEconomy {
                 supabase.postgrest.rpc(
@@ -345,14 +378,16 @@ class SupabaseHeartsRepository @Inject constructor(
             }
         }
 
-    override suspend fun ownedThemes(profileId: String): Set<String> {
-        if (SupabaseIdGuard.isPlaceholder(profileId)) return emptySet()
-        val supabase = client() ?: return emptySet()
-        return runCatching {
+    override suspend fun ownedThemes(profileId: String): Result<Set<String>> {
+        if (SupabaseIdGuard.isPlaceholder(profileId)) {
+            return Result.failure(placeholderId("profileId"))
+        }
+        val supabase = client() ?: return Result.failure(notConfigured())
+        return readResult {
             supabase.from("themes_owned").select {
                 filter { eq("profile_id", profileId) }
             }.decodeList<ThemeOwnership>().map { it.themeId }.toSet()
-        }.getOrDefault(emptySet())
+        }
     }
 
     override suspend fun equippedTheme(profileId: String): String = prefs.getEquippedThemeId()
@@ -377,7 +412,9 @@ class SupabaseHeartsRepository @Inject constructor(
     override suspend fun equipTheme(profileId: String, themeId: String): Result<Unit> =
         runCatching {
             SupabaseIdGuard.requireReal(profileId, "profileId").getOrThrow()
-            if (!ThemeShop.isOwned(themeId, ownedThemes(profileId))) {
+            // A failed ownership read fails the equip with the real
+            // error instead of masquerading as "theme not owned".
+            if (!ThemeShop.isOwned(themeId, ownedThemes(profileId).getOrThrow())) {
                 throw IllegalStateException("Theme not owned: $themeId")
             }
             prefs.setEquippedThemeId(themeId)
@@ -409,15 +446,17 @@ class SupabaseHeartsRepository @Inject constructor(
             Unit
         }
 
-    override suspend fun treats(pairId: String): List<TreatRequest> {
-        if (SupabaseIdGuard.isPlaceholder(pairId)) return emptyList()
-        val supabase = client() ?: return emptyList()
-        return runCatching {
+    override suspend fun treats(pairId: String): Result<List<TreatRequest>> {
+        if (SupabaseIdGuard.isPlaceholder(pairId)) {
+            return Result.failure(placeholderId("pairId"))
+        }
+        val supabase = client() ?: return Result.failure(notConfigured())
+        return readResult {
             supabase.from("treat_requests").select {
                 filter { eq("pair_id", pairId) }
                 order("created_at_epoch_ms", Order.DESCENDING)
             }.decodeList<TreatRequest>()
-        }.getOrDefault(emptyList())
+        }
     }
 
     override suspend fun updateTreatStatus(id: String, status: TreatStatus): Result<Unit> =
@@ -460,15 +499,17 @@ class SupabaseHeartsRepository @Inject constructor(
             Unit
         }
 
-    override suspend fun dares(pairId: String): List<DareRequest> {
-        if (SupabaseIdGuard.isPlaceholder(pairId)) return emptyList()
-        val supabase = client() ?: return emptyList()
-        return runCatching {
+    override suspend fun dares(pairId: String): Result<List<DareRequest>> {
+        if (SupabaseIdGuard.isPlaceholder(pairId)) {
+            return Result.failure(placeholderId("pairId"))
+        }
+        val supabase = client() ?: return Result.failure(notConfigured())
+        return readResult {
             supabase.from("dare_requests").select {
                 filter { eq("pair_id", pairId) }
                 order("created_at_epoch_ms", Order.DESCENDING)
             }.decodeList<DareRequest>()
-        }.getOrDefault(emptyList())
+        }
     }
 
     override suspend fun updateDareStatus(id: String, status: DareStatus): Result<Unit> =
@@ -495,10 +536,12 @@ class SupabaseHeartsRepository @Inject constructor(
             Unit
         }
 
-    override suspend fun restoresThisMonth(pairId: String, monthKey: String): List<StreakRestoreRecord> {
-        if (SupabaseIdGuard.isPlaceholder(pairId)) return emptyList()
-        val supabase = client() ?: return emptyList()
-        return runCatching {
+    override suspend fun restoresThisMonth(pairId: String, monthKey: String): Result<List<StreakRestoreRecord>> {
+        if (SupabaseIdGuard.isPlaceholder(pairId)) {
+            return Result.failure(placeholderId("pairId"))
+        }
+        val supabase = client() ?: return Result.failure(notConfigured())
+        return readResult {
             supabase.from("streak_restores").select {
                 filter {
                     eq("pair_id", pairId)
@@ -506,7 +549,7 @@ class SupabaseHeartsRepository @Inject constructor(
                 }
                 order("created_at_epoch_ms", Order.DESCENDING)
             }.decodeList<StreakRestoreRecord>()
-        }.getOrDefault(emptyList())
+        }
     }
 
     override suspend fun recordRestore(record: StreakRestoreRecord): Result<Unit> =

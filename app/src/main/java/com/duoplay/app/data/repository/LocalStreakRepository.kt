@@ -28,18 +28,19 @@ class LocalStreakRepository @Inject constructor(
     private val prefs: PreferencesStore,
 ) : StreakRepository {
 
-    override suspend fun streak(pairId: String): StreakInfo {
+    /** Local read: always succeeds (Phase 2 item 12). */
+    override suspend fun streak(pairId: String): Result<StreakInfo> {
         val lastPlayedDate = prefs.getLastPlayedDate()
         val today = DateUtils.todayString()
         val alive = lastPlayedDate != null && StreakCalculator.isStreakAlive(lastPlayedDate, today)
-        return StreakInfo(
+        return Result.success(StreakInfo(
             currentDays = if (alive) prefs.getStreakCurrentDays() else 0,
             longestDays = prefs.getStreakLongestDays(),
             lastPlayedDate = lastPlayedDate,
             lastStreakDays = prefs.getLastStreakDays(),
             freezesLeft = 0,
             nextFreezeEarnsAt = 7,
-        )
+        ))
     }
 
     override suspend fun recordPlayedToday(pairId: String, today: String): StreakInfo {

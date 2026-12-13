@@ -15,17 +15,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.duoplay.app.core.util.DateUtils
+import com.duoplay.app.core.util.GameBoardSnapshot
 import com.duoplay.app.data.content.CardKind
 import com.duoplay.app.data.content.CoupleQuizBank
 import com.duoplay.app.data.content.TruthDareDeck
+import com.duoplay.app.core.util.rangeToApply
 import com.duoplay.app.domain.engine.CoupleQuizEngine
 import com.duoplay.app.domain.engine.CoupleQuizEngine.Companion.ONLINE_QUESTION_COUNT
 import com.duoplay.app.domain.engine.DareEngine
@@ -81,6 +86,7 @@ fun CoupleQuizScreen(
      */
     onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    val context = LocalContext.current
     // Phase 5: settings-gated haptics — off means no vibration anywhere.
     val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
@@ -90,23 +96,38 @@ fun CoupleQuizScreen(
     val heartsState by heartsViewModel.state.collectAsState()
     val engine = remember { CoupleQuizEngine() }
     var effectiveMode by remember { mutableStateOf(mode) }
-    var subMode by remember { mutableStateOf(CoupleSubMode.QUIZ) }
-    var questions by remember { mutableStateOf(CoupleQuizBank.questions.shuffled().take(10)) }
-    var index by rememberSaveable { mutableStateOf(0) }
-    var answersOne by rememberSaveable { mutableStateOf<List<Int>>(emptyList()) }
-    var answersTwo by rememberSaveable { mutableStateOf<List<Int>>(emptyList()) }
-    var phase by remember { mutableStateOf(CoupleQuizPhase.PLAYER_ONE) }
-    var scoreOne by rememberSaveable { mutableStateOf(0) }
-    var scoreTwo by rememberSaveable { mutableStateOf(0) }
-    var quizDone by rememberSaveable { mutableStateOf(false) }
-    var cardFilter by remember { mutableStateOf<CardKind?>(null) }
-    var cardIndex by rememberSaveable { mutableStateOf(0) }
-    var revealed by rememberSaveable { mutableStateOf(false) }
-    var customDare by rememberSaveable { mutableStateOf("") }
+    // Board survives rotation and process death (Phase 3 item 1):
+    // the full local state (question ids, answers, phase, scores,
+    // Truth or Dare card state) encodes to one String that
+    // rememberSaveable persists, so the same ten questions come back
+    // instead of a fresh shuffle that no longer matches the saved
+    // answers. A corrupt snapshot restarts the quiz instead of
+    // crashing. In ONLINE mode the fold below rebuilds the shared
+    // state from the move list, which stays the source of truth.
+    var board by rememberSaveable(
+        stateSaver = Saver(
+            save = { GameBoardSnapshot.encodeCoupleQuiz(it) },
+            restore = {
+                GameBoardSnapshot.decodeCoupleQuiz(it) ?: GameBoardSnapshot.CoupleQuizBoard(
+                    questionIds = CoupleQuizBank.questions.shuffled().take(10).map { q -> q.id },
+                )
+            },
+        ),
+    ) {
+        mutableStateOf(
+            GameBoardSnapshot.CoupleQuizBoard(
+                questionIds = CoupleQuizBank.questions.shuffled().take(10).map { it.id },
+            ),
+        )
+    }
+    val questions = board.questionIds.mapNotNull { id ->
+        CoupleQuizBank.questions.firstOrNull { it.id == id }
+    }
 
     // Live online play: replay the whole ordered move list from a
     // fresh state on every change (see the engine foldOnlineMoves).
     val onlineMoves by viewModel.onlineMoves.collectAsState()
+    val onlineIsMyTurn by viewModel.onlineIsMyTurn.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
     val onlineConnection by viewModel.onlineConnection.collectAsState()
     // Phase 6: whether the result screen asked for a rematch
@@ -120,6 +141,15 @@ fun CoupleQuizScreen(
     val onlineMatchId by viewModel.onlineMatchId.collectAsState()
     var onlineState by remember { mutableStateOf(engine.foldOnlineMoves(emptyList())) }
     var onlineSetupSent by rememberSaveable { mutableStateOf(false) }
+
+    // Phase 2 input gate: online taps only once the match is READY
+    // (id known, initial moves applied, channel subscribed) and it
+    // is this device's turn. On one shared phone (online not
+    // configured) both players tap here, so the turn half is skipped
+    // and only READY gates. Local/bot modes are unaffected.
+    val onlineInputEnabled = effectiveMode != GameMode.ONLINE ||
+        (onlineConnection == OnlineConnectionState.READY &&
+            (!onlineConfigured || onlineIsMyTurn))
 
     // The record is only a template (pair + game): its id is ignored
     // — the server returns the real match id (see GameViewModel).
@@ -145,12 +175,48 @@ fun CoupleQuizScreen(
         }
     }
 
-    // Replay from fresh: rebuild the shared state from the whole
-    // ordered move list whenever it changes. This also handles
-    // rejoining a match the partner already started.
+    // Phase 2 incremental fold: rangeToApply skips no-op changes,
+    // but the engine's foldOnlineMoves only folds from a fresh
+    // state (it takes no seed state), so a non-empty tail still
+    // refolds the whole list here. Making this truly incremental
+    // needs an engine fold-from-state overload, which is outside
+    // the screen layer; the applied count is tracked so that
+    // change is a drop-in when it lands.
+    var appliedOnlineCount by remember(onlineMatchId) { mutableIntStateOf(0) }
     LaunchedEffect(onlineMoves) {
         if (effectiveMode == GameMode.ONLINE) {
-            onlineState = engine.foldOnlineMoves(onlineMoves.map { it.moveJson })
+            if (rangeToApply(appliedOnlineCount, onlineMoves.size) != null) {
+                onlineState = engine.foldOnlineMoves(onlineMoves.map { it.moveJson })
+                appliedOnlineCount = onlineMoves.size
+            }
+        }
+    }
+
+    // Phase 2 turn publishing: simultaneous answers at each
+    // player's own pace, so this device may always act once READY.
+    // Keyed on the connection too: setOnlineTurn is ignored until
+    // flexible mode is selected, so republishing on READY covers
+    // any declaration-order race with the start effect.
+    LaunchedEffect(effectiveMode, onlineConnection) {
+        if (effectiveMode == GameMode.ONLINE) {
+            viewModel.setOnlineTurn(true)
+        }
+    }
+
+
+    // Phase 2 start-new: when the match id changes from one match
+    // to another (start-new from a resume offer; a rematch goes
+    // through reset() instead), clear this screen's per-match
+    // online flags so the fresh match can set up again. The first
+    // id (null -> id, joining/resuming) must not clear anything.
+    var previousOnlineMatchId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(onlineMatchId) {
+        val previous = previousOnlineMatchId
+        previousOnlineMatchId = onlineMatchId
+        if (previous != null && onlineMatchId != null &&
+            previous != onlineMatchId && effectiveMode == GameMode.ONLINE
+        ) {
+            onlineSetupSent = false
         }
     }
 
@@ -160,7 +226,7 @@ fun CoupleQuizScreen(
     LaunchedEffect(onlineMoves, onlineSlot, onlineConnection, onlineState, onlineMatchId) {
         val matchId = onlineMatchId ?: return@LaunchedEffect
         if (effectiveMode == GameMode.ONLINE && !onlineSetupSent &&
-            onlineConnection != OnlineConnectionState.OFFLINE &&
+            onlineConnection == OnlineConnectionState.READY &&
             onlineSlot == PlayerId.ONE && onlineState.seed == null
         ) {
             val seed = OnlineSetup.seedForMatch(matchId)
@@ -190,20 +256,20 @@ fun CoupleQuizScreen(
         val today = DateUtils.todayString()
         TruthDareDeck.dailyCards(today, today.hashCode().toLong())
     }
-    val filteredCards = dailyCards.filter { cardFilter == null || it.kind == cardFilter }
-    val currentCard = filteredCards.getOrNull(cardIndex)
+    val filteredCards = dailyCards.filter { board.cardFilter == null || it.kind == board.cardFilter }
+    val currentCard = filteredCards.getOrNull(board.cardIndex)
 
-    val question = questions.getOrNull(index)
+    val question = questions.getOrNull(board.index)
     val localWinner: PlayerId? = when {
-        !quizDone -> null
-        scoreOne > scoreTwo -> PlayerId.ONE
-        scoreTwo > scoreOne -> PlayerId.TWO
+        !board.quizDone -> null
+        board.scoreOne > board.scoreTwo -> PlayerId.ONE
+        board.scoreTwo > board.scoreOne -> PlayerId.TWO
         else -> null
     }
-    val isQuizDone = if (effectiveMode == GameMode.ONLINE) onlineQuizDone else quizDone
+    val isQuizDone = if (effectiveMode == GameMode.ONLINE) onlineQuizDone else board.quizDone
     val winner: PlayerId? = if (effectiveMode == GameMode.ONLINE) onlineWinner else localWinner
-    val displayScoreOne = if (effectiveMode == GameMode.ONLINE) onlineScores.first else scoreOne
-    val displayScoreTwo = if (effectiveMode == GameMode.ONLINE) onlineScores.second else scoreTwo
+    val displayScoreOne = if (effectiveMode == GameMode.ONLINE) onlineScores.first else board.scoreOne
+    val displayScoreTwo = if (effectiveMode == GameMode.ONLINE) onlineScores.second else board.scoreTwo
 
     LaunchedEffect(isQuizDone) {
         if (isQuizDone) {
@@ -220,32 +286,40 @@ fun CoupleQuizScreen(
             viewModel.startOnlineMatch(onlineRecord())
             return
         }
-        questions = CoupleQuizBank.questions.shuffled().take(10)
-        index = 0
-        answersOne = emptyList()
-        answersTwo = emptyList()
-        phase = CoupleQuizPhase.PLAYER_ONE
-        scoreOne = 0
-        scoreTwo = 0
-        quizDone = false
+        board = GameBoardSnapshot.CoupleQuizBoard(
+            subMode = board.subMode,
+            questionIds = CoupleQuizBank.questions.shuffled().take(10).map { it.id },
+            cardFilter = board.cardFilter,
+            cardIndex = board.cardIndex,
+            revealed = board.revealed,
+            customDare = board.customDare,
+        )
         viewModel.resetRecorded()
     }
 
     fun answer(optionIndex: Int) {
         haptics.tap()
-        if (question == null || quizDone) return
-        if (phase == CoupleQuizPhase.PLAYER_ONE) {
-            answersOne = answersOne + optionIndex
-            phase = CoupleQuizPhase.PLAYER_TWO
+        if (question == null || board.quizDone) return
+        if (board.phase == CoupleQuizPhase.PLAYER_ONE) {
+            board = board.copy(
+                answersOne = board.answersOne + optionIndex,
+                phase = CoupleQuizPhase.PLAYER_TWO,
+            )
         } else {
-            answersTwo = answersTwo + optionIndex
-            if (index + 1 >= questions.size) {
-                scoreOne = engine.score(answersOne, questions)
-                scoreTwo = engine.score(answersTwo, questions)
-                quizDone = true
+            val newAnswersTwo = board.answersTwo + optionIndex
+            board = if (board.index + 1 >= questions.size) {
+                board.copy(
+                    answersTwo = newAnswersTwo,
+                    scoreOne = engine.score(board.answersOne, questions),
+                    scoreTwo = engine.score(newAnswersTwo, questions),
+                    quizDone = true,
+                )
             } else {
-                index++
-                phase = CoupleQuizPhase.PLAYER_ONE
+                board.copy(
+                    answersTwo = newAnswersTwo,
+                    index = board.index + 1,
+                    phase = CoupleQuizPhase.PLAYER_ONE,
+                )
             }
         }
     }
@@ -253,6 +327,7 @@ fun CoupleQuizScreen(
     fun answerOnline(optionIndex: Int) {
         haptics.tap()
         if (effectiveMode != GameMode.ONLINE) return
+        if (!onlineInputEnabled) return
         if (onlineQuizDone) return
         if (onlineMyIndex >= onlineState.questions.size) return
         viewModel.sendOnlineMove(
@@ -274,27 +349,27 @@ fun CoupleQuizScreen(
         }
     }
 
-    val turnText = when (subMode) {
+    val turnText = when (board.subMode) {
         CoupleSubMode.QUIZ -> when {
             effectiveMode == GameMode.ONLINE && onlineState.seed == null ->
-                "Waiting for $nameOne to start the quiz"
-            effectiveMode == GameMode.ONLINE && onlineQuizDone -> "Quiz finished"
+                stringResource(R.string.games_couple_quiz_waiting_for_to_start_the_quiz, nameOne)
+            effectiveMode == GameMode.ONLINE && onlineQuizDone -> stringResource(R.string.games_quiz_finished)
             effectiveMode == GameMode.ONLINE && onlineMyIndex >= onlineState.questions.size ->
-                "You finished - waiting for your partner to finish"
+                stringResource(R.string.games_couple_quiz_you_finished_waiting_for_your_partner)
             effectiveMode == GameMode.ONLINE ->
-                "Question ${onlineMyIndex + 1} of ${onlineState.questions.size} - answer about your partner"
-            quizDone -> "Quiz finished"
-            phase == CoupleQuizPhase.PLAYER_ONE -> "$nameOne: question ${index + 1} of ${questions.size}"
-            else -> "$nameTwo: question ${index + 1} of ${questions.size}"
+                stringResource(R.string.games_couple_quiz_question_of_answer_about_your_partner, onlineMyIndex + 1, onlineState.questions.size)
+            board.quizDone -> stringResource(R.string.games_quiz_finished)
+            board.phase == CoupleQuizPhase.PLAYER_ONE -> stringResource(R.string.games_couple_quiz_question_of, nameOne, board.index + 1, questions.size)
+            else -> stringResource(R.string.games_couple_quiz_question_of, nameTwo, board.index + 1, questions.size)
         }
-        CoupleSubMode.TRUTH_DARE -> "Truth or Dare - today's cards"
+        CoupleSubMode.TRUTH_DARE -> stringResource(R.string.games_couple_quiz_truth_or_dare_today_s_cards)
     }
 
     GameScreenScaffold(
         recordError = recordError,
         onRetryRecord = { viewModel.retryRecordMatch() },
         onDismissRecordError = { viewModel.clearRecordError() },
-        title = "Who Knows Me Best",
+        title = stringResource(R.string.games_couple_quiz_who_knows_me_best),
         scoreOne = displayScoreOne,
         scoreTwo = displayScoreTwo,
         turnText = turnText,
@@ -309,34 +384,35 @@ fun CoupleQuizScreen(
         onRematch = { resetQuiz() },
         onHome = onExit,
         subtitle = when {
-            subMode == CoupleSubMode.TRUTH_DARE -> stringResource(R.string.games_truth_or_dare)
+            board.subMode == CoupleSubMode.TRUTH_DARE -> stringResource(R.string.games_truth_or_dare)
             isQuizDone -> stringResource(R.string.games_quiz_complete)
             effectiveMode == GameMode.ONLINE -> stringResource(
                 R.string.games_couple_question_of,
                 (onlineMyIndex ?: (onlineState.questions.size - 1)) + 1,
                 onlineState.questions.size,
             )
-            else -> stringResource(R.string.games_couple_question_of, index + 1, questions.size)
+            else -> stringResource(R.string.games_couple_question_of, board.index + 1, questions.size)
         },
-        onlineConnection = onlineConnection,
+        viewModel = viewModel,
+        onRetryOnline = { viewModel.setOnlineTurnMode(true); viewModel.startOnlineMatch(onlineRecord()) },
         onRefresh = { resetQuiz() },
         rematchEnabled = isQuizDone,
     ) {
         val colors = DuoPlayThemeTokens.colors
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DuoFilterChip(
-                selected = subMode == CoupleSubMode.QUIZ,
-                onClick = { subMode = CoupleSubMode.QUIZ },
-                label = "Couple quiz",
+                selected = board.subMode == CoupleSubMode.QUIZ,
+                onClick = { board = board.copy(subMode = CoupleSubMode.QUIZ) },
+                label = stringResource(R.string.games_couple_quiz_couple_quiz),
             )
             DuoFilterChip(
-                selected = subMode == CoupleSubMode.TRUTH_DARE,
-                onClick = { subMode = CoupleSubMode.TRUTH_DARE },
-                label = "Truth or Dare",
+                selected = board.subMode == CoupleSubMode.TRUTH_DARE,
+                onClick = { board = board.copy(subMode = CoupleSubMode.TRUTH_DARE) },
+                label = stringResource(R.string.games_truth_or_dare),
             )
         }
         Spacer(modifier = Modifier.height(16.dp))
-        if (subMode == CoupleSubMode.QUIZ) {
+        if (board.subMode == CoupleSubMode.QUIZ) {
             if (effectiveMode == GameMode.ONLINE) {
                 Text(stringResource(R.string.couple_quiz_online_the_quiz_is_synced_with_your_part),
                     style = MaterialTheme.typography.bodyMedium,
@@ -350,12 +426,12 @@ fun CoupleQuizScreen(
                     )
                 } else if (onlineQuizDone) {
                     Text(
-                        text = "$nameOne: ${onlineScores.first} / ${onlineState.questions.size} correct",
+                        text = stringResource(R.string.games_couple_quiz_correct, nameOne, onlineScores.first, onlineState.questions.size),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.playerOneText,
                     )
                     Text(
-                        text = "$nameTwo: ${onlineScores.second} / ${onlineState.questions.size} correct",
+                        text = stringResource(R.string.games_couple_quiz_correct, nameTwo, onlineScores.second, onlineState.questions.size),
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.playerTwoText,
                     )
@@ -370,7 +446,7 @@ fun CoupleQuizScreen(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Category: ${onlineQuestion.category}",
+                                text = stringResource(R.string.games_couple_quiz_category, onlineQuestion.category),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.bodyText,
                             )
@@ -398,17 +474,22 @@ fun CoupleQuizScreen(
                             if (myPrevious != null && previousQuestion != null) {
                                 Spacer(modifier = Modifier.height(16.dp))
                                 Text(
-                                    text = "Question ${previous + 1}: you answered " +
-                                        "\"${previousQuestion.options.getOrNull(myPrevious) ?: ""}\".",
+                                    text = stringResource(
+                                        R.string.games_couple_quiz_question_you_answered_full,
+                                        previous + 1,
+                                        previousQuestion.options.getOrNull(myPrevious) ?: "",
+                                    ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.bodyText,
                                 )
                                 Text(
                                     text = if (partnerPrevious != null) {
-                                        "Your partner answered " +
-                                            "\"${previousQuestion.options.getOrNull(partnerPrevious) ?: ""}\"."
+                                        stringResource(
+                                            R.string.games_couple_quiz_your_partner_answered_full,
+                                            previousQuestion.options.getOrNull(partnerPrevious) ?: "",
+                                        )
                                     } else {
-                                        "Waiting for your partner's answer to question ${previous + 1}."
+                                        stringResource(R.string.games_couple_quiz_waiting_for_your_partner_s_answer, previous + 1)
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.bodyText,
@@ -417,13 +498,13 @@ fun CoupleQuizScreen(
                         }
                     } else {
                         Text(
-                            text = "You answered all ${onlineState.questions.size} questions. Waiting for your partner to finish.",
+                            text = stringResource(R.string.games_couple_quiz_you_answered_all_questions_waiting_for, onlineState.questions.size),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.bodyText,
                         )
                     }
                 }
-            } else if (question != null && !quizDone) {
+            } else if (question != null && !board.quizDone) {
                 PaperBoardCard {
                     Text(
                         text = question.question,
@@ -432,7 +513,7 @@ fun CoupleQuizScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Category: ${question.category}",
+                        text = stringResource(R.string.games_couple_quiz_category, question.category),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.bodyText,
                     )
@@ -450,14 +531,14 @@ fun CoupleQuizScreen(
                         }
                     }
                 }
-            } else if (quizDone) {
+            } else if (board.quizDone) {
                 Text(
-                    text = "$nameOne: $scoreOne / ${questions.size} correct",
+                    text = stringResource(R.string.games_couple_quiz_correct, nameOne, board.scoreOne, questions.size),
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.playerOneText,
                 )
                 Text(
-                    text = "$nameTwo: $scoreTwo / ${questions.size} correct",
+                    text = stringResource(R.string.games_couple_quiz_correct, nameTwo, board.scoreTwo, questions.size),
                     style = MaterialTheme.typography.bodyLarge,
                     color = colors.playerTwoText,
                 )
@@ -472,19 +553,19 @@ fun CoupleQuizScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DuoFilterChip(
-                    selected = cardFilter == null,
-                    onClick = { cardFilter = null; cardIndex = 0; revealed = false },
-                    label = "All",
+                    selected = board.cardFilter == null,
+                    onClick = { board = board.copy(cardFilter = null, cardIndex = 0, revealed = false) },
+                    label = stringResource(R.string.duo_redesign_category_all),
                 )
                 DuoFilterChip(
-                    selected = cardFilter == CardKind.TRUTH,
-                    onClick = { cardFilter = CardKind.TRUTH; cardIndex = 0; revealed = false },
-                    label = "Truth",
+                    selected = board.cardFilter == CardKind.TRUTH,
+                    onClick = { board = board.copy(cardFilter = CardKind.TRUTH, cardIndex = 0, revealed = false) },
+                    label = stringResource(R.string.games_couple_quiz_truth),
                 )
                 DuoFilterChip(
-                    selected = cardFilter == CardKind.DARE,
-                    onClick = { cardFilter = CardKind.DARE; cardIndex = 0; revealed = false },
-                    label = "Dare",
+                    selected = board.cardFilter == CardKind.DARE,
+                    onClick = { board = board.copy(cardFilter = CardKind.DARE, cardIndex = 0, revealed = false) },
+                    label = stringResource(R.string.games_couple_quiz_dare),
                 )
             }
             Spacer(modifier = Modifier.height(16.dp))
@@ -500,7 +581,7 @@ fun CoupleQuizScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = if (revealed) currentCard.text else "Tap reveal to see today's card.",
+                        text = if (board.revealed) currentCard.text else stringResource(R.string.games_couple_quiz_tap_reveal_to_see_today_s),
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.ink,
                     )
@@ -514,17 +595,19 @@ fun CoupleQuizScreen(
             Spacer(modifier = Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 DuoButton(
-                    text = "Reveal card",
-                    onClick = { revealed = true },
-                    enabled = currentCard != null && !revealed,
+                    text = stringResource(R.string.games_couple_quiz_reveal_card),
+                    onClick = { board = board.copy(revealed = true) },
+                    enabled = currentCard != null && !board.revealed,
                     modifier = Modifier.weight(1f),
                 )
                 DuoButton(
-                    text = "Next card",
+                    text = stringResource(R.string.games_couple_quiz_next_card),
                     onClick = {
                         if (filteredCards.isNotEmpty()) {
-                            cardIndex = (cardIndex + 1) % filteredCards.size
-                            revealed = false
+                            board = board.copy(
+                                cardIndex = (board.cardIndex + 1) % filteredCards.size,
+                                revealed = false,
+                            )
                         }
                     },
                     enabled = filteredCards.isNotEmpty(),
@@ -534,34 +617,34 @@ fun CoupleQuizScreen(
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Cards change daily. ${filteredCards.size} cards for today.",
+                text = stringResource(R.string.games_couple_quiz_cards_change_daily_cards_for_today, filteredCards.size),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.bodyText,
             )
             Spacer(modifier = Modifier.height(16.dp))
-            if (currentCard != null && currentCard.kind == CardKind.DARE && revealed) {
+            if (currentCard != null && currentCard.kind == CardKind.DARE && board.revealed) {
                 DuoButton(
-                    text = "Send this dare to your partner (${DareEngine.SEND_COST} hearts)",
+                    text = stringResource(R.string.games_couple_quiz_send_this_dare_to_your_partner, DareEngine.SEND_COST),
                     onClick = { heartsViewModel.sendDare(currentCard.text, currentCard.id) },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(modifier = Modifier.height(8.dp))
             }
             OutlinedTextField(
-                value = customDare,
-                onValueChange = { customDare = it },
+                value = board.customDare,
+                onValueChange = { board = board.copy(customDare = it) },
                 label = { Text(stringResource(R.string.couple_quiz_or_write_a_custom_dare)) },
                 colors = tokenTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(modifier = Modifier.height(8.dp))
             DuoButton(
-                text = "Send custom dare (${DareEngine.SEND_COST} hearts)",
+                text = stringResource(R.string.games_couple_quiz_send_custom_dare_hearts, DareEngine.SEND_COST),
                 onClick = {
-                    heartsViewModel.sendDare(customDare, null)
-                    customDare = ""
+                    heartsViewModel.sendDare(board.customDare, null)
+                    board = board.copy(customDare = "")
                 },
-                enabled = customDare.isNotBlank(),
+                enabled = board.customDare.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             )
             heartsState.message?.let { message ->
@@ -573,7 +656,7 @@ fun CoupleQuizScreen(
                 )
             }
         }
-        if (isQuizDone && subMode == CoupleSubMode.QUIZ) {
+        if (isQuizDone && board.subMode == CoupleSubMode.QUIZ) {
             // Phase 6: the game ends on the full-screen result, not a
             // dialog. Fires once per finished game (LaunchedEffect
             // keyed on Unit inside the game-over branch).
@@ -585,12 +668,12 @@ fun CoupleQuizScreen(
                     winner,
                     displayScoreOne,
                     displayScoreTwo,
-                    "Correct answers: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo.",
+                    context.getString(R.string.games_couple_quiz_correct_answers, nameOne, displayScoreOne, displayScoreTwo, nameTwo),
                 )
             }
         }
     }
 }
 
-private enum class CoupleSubMode { QUIZ, TRUTH_DARE }
-private enum class CoupleQuizPhase { PLAYER_ONE, PLAYER_TWO }
+private typealias CoupleSubMode = GameBoardSnapshot.CoupleSubMode
+private typealias CoupleQuizPhase = GameBoardSnapshot.CoupleQuizPhase

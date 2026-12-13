@@ -8,19 +8,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.core.util.GameBoardSnapshot
+import com.duoplay.app.core.util.rangeToApply
 import com.duoplay.app.domain.engine.RockPaperScissorsEngine
 import com.duoplay.app.domain.engine.RpsChoice
 import com.duoplay.app.domain.engine.RpsThrow
@@ -56,6 +61,7 @@ fun RockPaperScissorsScreen(
      */
     onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    val context = LocalContext.current
     // Phase 5: settings-gated haptics — off means no vibration anywhere.
     val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val session = viewModel.session
@@ -93,9 +99,39 @@ fun RockPaperScissorsScreen(
     // never arrival order). Nothing is folded onto current state, so a
     // re-delivered move can never score twice.
     val onlineMoves by viewModel.onlineMoves.collectAsState()
+    val onlineIsMyTurn by viewModel.onlineIsMyTurn.collectAsState()
+    val onlineMatchId by viewModel.onlineMatchId.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
-    val onlineThrows = remember(onlineMoves) {
-        onlineMoves.mapNotNull { engine.moveFromJson(it.moveJson) }
+    // Phase 2 incremental fold: only the new tail of the move list
+    // is parsed and appended; a range starting at 0 (first fold,
+    // rejoin, list reset) starts the parsed lists again. The
+    // engine replay below still runs over the parsed lists on each
+    // change — that part is engine-owned.
+    var onlineThrows by remember(onlineMatchId) { mutableStateOf<List<RpsThrow>>(emptyList()) }
+    var appliedOnlineCount by remember(onlineMatchId) { mutableIntStateOf(0) }
+    LaunchedEffect(onlineMoves) {
+        if (effectiveMode == GameMode.ONLINE) {
+            val range = rangeToApply(appliedOnlineCount, onlineMoves.size)
+            if (range != null) {
+                var throws = if (range.first == 0) emptyList() else onlineThrows
+                for (i in range) {
+                    engine.moveFromJson(onlineMoves[i].moveJson)?.let { throws = throws + it }
+                }
+                onlineThrows = throws
+                appliedOnlineCount = onlineMoves.size
+            }
+        }
+    }
+
+    // Phase 2 turn publishing: simultaneous throws, so this device
+    // may always act once READY.
+    // Keyed on the connection too: setOnlineTurn is ignored until
+    // flexible mode is selected, so republishing on READY covers
+    // any declaration-order race with the start effect.
+    LaunchedEffect(effectiveMode, onlineConnection) {
+        if (effectiveMode == GameMode.ONLINE) {
+            viewModel.setOnlineTurn(true)
+        }
     }
     val onlineState = remember(onlineThrows, session.bestOf) {
         engine.replayThrows(onlineThrows, session.bestOf)
@@ -131,6 +167,15 @@ fun RockPaperScissorsScreen(
             if (one != null && two != null) round to (one to two) else null
         }.toMap()
     }
+
+    // Phase 2 input gate: online taps only once the match is READY
+    // (id known, initial moves applied, channel subscribed) and it
+    // is this device's turn. On one shared phone (online not
+    // configured) both players tap here, so the turn half is skipped
+    // and only READY gates. Local/bot modes are unaffected.
+    val onlineInputEnabled = effectiveMode != GameMode.ONLINE ||
+        (onlineConnection == OnlineConnectionState.READY &&
+            (!onlineConfigured || onlineIsMyTurn))
 
     fun onlineRecord(): MatchRecord = MatchRecord(
         id = UUID.randomUUID().toString(),
@@ -186,6 +231,7 @@ fun RockPaperScissorsScreen(
     fun onPick(choice: RpsChoice) {
         haptics.tap()
         if (effectiveMode == GameMode.ONLINE) {
+            if (!onlineInputEnabled) return
             if (onlineSeriesOver || onlineIHaveThrown) return
             viewModel.sendOnlineMove(
                 engine.moveToJson(RpsThrow(onlineActor, onlineCurrentRound, choice)),
@@ -236,24 +282,24 @@ fun RockPaperScissorsScreen(
     }
 
     val turnText = when {
-        effectiveMode == GameMode.ONLINE && displaySeriesOver && displayWinner == PlayerId.ONE -> "$nameOne wins the series"
-        effectiveMode == GameMode.ONLINE && displaySeriesOver && displayWinner == PlayerId.TWO -> "$nameTwo wins the series"
-        effectiveMode == GameMode.ONLINE && displaySeriesOver -> "Series drawn"
-        effectiveMode == GameMode.ONLINE && onlineIHaveThrown -> "Waiting for your partner's throw"
-        effectiveMode == GameMode.ONLINE -> "Round ${onlineCurrentRound + 1} of ${session.bestOf}: pick rock, paper or scissors"
-        seriesOver && seriesWinner == PlayerId.ONE -> "$nameOne wins the series"
-        seriesOver && seriesWinner == PlayerId.TWO -> if (effectiveMode == GameMode.BOT) "Bot wins the series" else "$nameTwo wins the series"
-        seriesOver -> "Series drawn"
-        botThinking -> "Bot is choosing"
-        pendingOne != null -> "$nameTwo: pick now ($nameOne has picked)"
-        else -> "$nameOne: pick rock, paper or scissors"
+        effectiveMode == GameMode.ONLINE && displaySeriesOver && displayWinner == PlayerId.ONE -> stringResource(R.string.games_rock_paper_scissors_wins_the_series, nameOne)
+        effectiveMode == GameMode.ONLINE && displaySeriesOver && displayWinner == PlayerId.TWO -> stringResource(R.string.games_rock_paper_scissors_wins_the_series, nameTwo)
+        effectiveMode == GameMode.ONLINE && displaySeriesOver -> stringResource(R.string.games_rock_paper_scissors_series_drawn)
+        effectiveMode == GameMode.ONLINE && onlineIHaveThrown -> stringResource(R.string.games_rock_paper_scissors_waiting_for_your_partner_s_throw)
+        effectiveMode == GameMode.ONLINE -> stringResource(R.string.games_rock_paper_scissors_round_of_pick_rock_paper_or, onlineCurrentRound + 1, session.bestOf)
+        seriesOver && seriesWinner == PlayerId.ONE -> stringResource(R.string.games_rock_paper_scissors_wins_the_series, nameOne)
+        seriesOver && seriesWinner == PlayerId.TWO -> if (effectiveMode == GameMode.BOT) stringResource(R.string.games_rock_paper_scissors_bot_wins_the_series) else stringResource(R.string.games_rock_paper_scissors_wins_the_series, nameTwo)
+        seriesOver -> stringResource(R.string.games_rock_paper_scissors_series_drawn)
+        botThinking -> stringResource(R.string.games_rock_paper_scissors_bot_is_choosing)
+        pendingOne != null -> stringResource(R.string.games_rock_paper_scissors_pick_now_has_picked, nameTwo, nameOne)
+        else -> stringResource(R.string.games_rock_paper_scissors_pick_rock_paper_or_scissors, nameOne)
     }
 
     GameScreenScaffold(
         recordError = recordError,
         onRetryRecord = { viewModel.retryRecordMatch() },
         onDismissRecordError = { viewModel.clearRecordError() },
-        title = "Rock Paper Scissors",
+        title = stringResource(R.string.games_rock_paper_scissors_rock_paper_scissors),
         scoreOne = displayScoreOne,
         scoreTwo = displayScoreTwo,
         turnText = turnText,
@@ -270,7 +316,7 @@ fun RockPaperScissorsScreen(
         turnPlayerName = if (pendingOne == null) {
             nameOne
         } else if (effectiveMode == GameMode.BOT) {
-            "Bot"
+            stringResource(R.string.bot)
         } else {
             nameTwo
         },
@@ -286,7 +332,8 @@ fun RockPaperScissorsScreen(
         onHome = onExit,
         bestOf = session.bestOf,
         round = if (displaySeriesOver) null else (if (effectiveMode == GameMode.ONLINE) onlineCurrentRound else state.rounds.size) + 1,
-        onlineConnection = onlineConnection,
+        viewModel = viewModel,
+        onRetryOnline = { viewModel.setOnlineTurnMode(true); viewModel.startOnlineMatch(onlineRecord()) },
         onRefresh = { reset() },
         rematchEnabled = displaySeriesOver,
     ) {
@@ -300,13 +347,19 @@ fun RockPaperScissorsScreen(
                         val pair = onlinePairs[round] ?: continue
                         val roundWinner = engine.roundWinner(pair.first, pair.second)
                         Text(
-                            text = "Round ${round + 1}: $nameOne ${pair.first.name.lowercase()} vs " +
-                                "$nameTwo ${pair.second.name.lowercase()} - " +
+                            text = stringResource(
+                                R.string.games_rock_paper_scissors_round_result,
+                                round + 1,
+                                nameOne,
+                                pair.first.name.lowercase(),
+                                nameTwo,
+                                pair.second.name.lowercase(),
                                 when (roundWinner) {
-                                    PlayerId.ONE -> "$nameOne wins the round"
-                                    PlayerId.TWO -> "$nameTwo wins the round"
-                                    null -> "Tie"
+                                    PlayerId.ONE -> stringResource(R.string.games_rock_paper_scissors_wins_the_round, nameOne)
+                                    PlayerId.TWO -> stringResource(R.string.games_rock_paper_scissors_wins_the_round, nameTwo)
+                                    null -> stringResource(R.string.games_rock_paper_scissors_tie)
                                 },
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = when (roundWinner) {
                                 PlayerId.ONE -> colors.playerOneText
@@ -323,7 +376,7 @@ fun RockPaperScissorsScreen(
             }
             if (!onlineSeriesOver) {
                 Text(
-                    text = "Round ${onlineCurrentRound + 1} of ${session.bestOf}",
+                    text = stringResource(R.string.games_rock_paper_scissors_round_of, onlineCurrentRound + 1, session.bestOf),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.bodyText,
                 )
@@ -331,13 +384,13 @@ fun RockPaperScissorsScreen(
             }
         } else if (state.lastChoiceOne != null) {
             Text(
-                text = "$nameOne last picked: ${state.lastChoiceOne!!.name.lowercase()}",
+                text = stringResource(R.string.games_rock_paper_scissors_last_picked, nameOne, state.lastChoiceOne!!.name.lowercase()),
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.playerOneText,
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Round ${state.rounds.size} of ${session.bestOf}",
+                text = stringResource(R.string.games_rock_paper_scissors_round_of, state.rounds.size, session.bestOf),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.bodyText,
             )
@@ -373,7 +426,7 @@ fun RockPaperScissorsScreen(
                     displayWinner,
                     displayScoreOne,
                     displayScoreTwo,
-                    "Rounds won: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo. Best of ${session.bestOf}.",
+                    context.getString(R.string.games_rock_paper_scissors_rounds_won_best_of, nameOne, displayScoreOne, displayScoreTwo, nameTwo, session.bestOf),
                 )
             }
         }

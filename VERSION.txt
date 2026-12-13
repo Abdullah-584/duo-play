@@ -1,3 +1,68 @@
+DuoPlay v1.20 — programme v2 Play-release readiness, Phases 1-4 (2026-12-13).
+Internal version label only; Play versionCode 1 / versionName 1.0.0.
+Standalone tests 979/979 (96 classes). Migrations: phase7 APPLIED LIVE
+2026-12-13, tests_phase7 passed live, teardown clean; phase8 applied live
+by the main agent in parallel with Phase 4. Client + migrations 7/8 ship
+together: the new rpc calls fail on an old server, and old builds cannot
+send moves against the new schema. Remaining steps to Play submission are
+listed with owners in docs/RELEASE_CHECKLIST.md — read it first.
+
+Phase 1 (repo/CI): gradlew executable in index; schema.sql +
+migration_phase3.sql rerunnable (drop policy if exists everywhere, proved
+double-run on local Postgres 16 with negative controls); tests_phase3
+UUID typo fixed; GitHub Actions CI (assembleDebug, unit tests, lint,
+assembleRelease, SQL suites on postgres:16); .idea/ + debug APK
+untracked, .gitignore/.gitattributes; Room schema 3.json verified.
+
+Phase 2 (realtime): connection state (Connecting/Ready/Reconnecting/
+Error) gating input in all 16 games; move outbox with retry backoff and
+idempotent send; server-validated submit_move (direct moves insert
+denied); last_activity + 6-hour stale abandon + Resume/Start-new;
+idempotent finish_match either phone calls (rematch cannot lose the
+result); payload-decoded realtime with gap backfill; jittered poll +
+foreground/network repair; per-match presence + Home partner invite;
+server_time() clock offset; incremental board fold; chat optimistic
+send/pagination/exactly-once; Result-returning reads with retry UI;
+docs/TWO_PHONE_TEST.md (16 cases). No Firebase push (in-app invites only).
+
+Phase 3 (correctness): Sea Battle, Couple Quiz, Draw and Guess, Reaction
+and Word Duel now survive rotation/process death like the other 11;
+daily XP/milestone/streak claims verified server-side end to end;
+achievement/head-to-head bot behaviour pinned by tests; sign-out,
+deletion and unpair clear local data; error-state sweep; migration_phase8
+hardening (anon EXECUTE revoke sweep, matches write tightening assessed).
+
+Phase 4 (release): real privacy policy + account deletion pages
+(docs/privacy-policy.html, docs/account-deletion.html) written from
+actual data use (no ads, no analytics, no IAP — verified in
+dependencies); AppLinks points at GitHub Pages
+(abdullah-584.github.io/duo-play) — Muhammad must push + enable Pages
+(main, /docs) for the URLs to go live; Gradle guard fails release builds
+if a placeholder URL returns; opt-in release-signing guard
+(-Pduoplay.requireReleaseSigning=true) so the Play bundle can never be
+debug-signed by mistake, CI stays green without a keystore; R8 audit
+(Signature keepattributes added); network security config (no
+cleartext); REAL BUG FIXED: backup rules used a non-existent "datastore"
+domain, so the session token could have been backed up — now excluded
+correctly; ~410 hardcoded UI strings extracted to strings.xml (236 new
+strings); accessibility pass (touch targets, roles, content
+descriptions, large-font/small-screen fixes); in-app "Wordle" label
+renamed "5-Letter" (trademark); supabase/PRODUCTION.md and
+docs/PLAY_LISTING.md written from verified facts.
+
+KNOWN LAUNCH BLOCKERS (decisions for Muhammad, see RELEASE_CHECKLIST):
+password reset cannot complete in-app yet (no auth deep link / set-new-
+password screen — PRODUCTION.md section 0); custom SMTP required or real
+users cannot confirm sign-up; GitHub push + first CI run still pending;
+Pages hosting, keystore, PC builds, two-phone test, Play Console forms.
+Honest limits: no Gradle/lint/R8 run on the build VM (Java network
+blocked) — CI + PC are the proof; Compose verified by reading +
+standalone tests; ViewModel error strings still hardcoded English.
+
+------------------------------------------------------------------------
+Previous version notes (v1.19 and earlier) follow unchanged.
+------------------------------------------------------------------------
+
 DuoPlay v1.19 — the four missing bits: presence, XP, bonus, achievements (2026-12-12).
 Spec: docs/FIXES_UXPILOT_GAPS.md. All four gaps from the v1.18 report are now fixed
 properly — no fake data, every number on screen comes from real state.

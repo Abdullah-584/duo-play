@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.ui.semantics.Role
 import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayColors
 import com.duoplay.app.core.theme.DuoPlayShapes
@@ -87,6 +88,7 @@ import com.duoplay.app.domain.model.TreatStatus
 import com.duoplay.app.presentation.components.DarkPillButton
 import com.duoplay.app.presentation.components.GhostButton
 import com.duoplay.app.presentation.components.IconChip
+import com.duoplay.app.presentation.components.LoadErrorBanner
 import com.duoplay.app.presentation.components.PrimaryButton
 import com.duoplay.app.presentation.components.RefHeader
 import com.duoplay.app.presentation.components.SegmentedControl
@@ -198,7 +200,11 @@ fun TreatsScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .border(1.dp, colors.line, CircleShape)
-                        .clickable(onClick = onBack),
+                        .clickable(
+                            onClickLabel = stringResource(R.string.back),
+                            role = Role.Button,
+                            onClick = onBack,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -217,7 +223,10 @@ fun TreatsScreen(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .border(1.dp, colors.line, CircleShape)
-                                    .clickable {
+                                    .clickable(
+                                        onClickLabel = stringResource(R.string.together_cd_history),
+                                        role = Role.Button,
+                                    ) {
                                         scope.launch {
                                             listState.animateScrollToItem(historyIndex)
                                         }
@@ -246,6 +255,11 @@ fun TreatsScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (state.loadError) {
+                    item(key = "load-error") {
+                        LoadErrorBanner(onRetry = { viewModel.refresh() })
+                    }
+                }
                 state.message?.let { message ->
                     item(key = "message") {
                         Card(

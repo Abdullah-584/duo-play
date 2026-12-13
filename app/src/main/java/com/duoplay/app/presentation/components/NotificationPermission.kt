@@ -141,9 +141,7 @@ fun NotificationPermissionDialogs(state: NotificationPermissionState) {
             title = { Text(stringResource(R.string.notify_allow_notifications)) },
             text = {
                 Text(
-                    "DuoPlay uses notifications only for note reminders and " +
-                        "the daily play reminder. Without them, reminders are " +
-                        "saved but never shown.",
+                    stringResource(R.string.notify_rationale_body),
                 )
             },
             confirmButton = {
@@ -160,9 +158,7 @@ fun NotificationPermissionDialogs(state: NotificationPermissionState) {
             title = { Text(stringResource(R.string.notify_notifications_are_off)) },
             text = {
                 Text(
-                    "Notifications are turned off for DuoPlay in system " +
-                        "settings, so reminders cannot be shown. You can turn " +
-                        "them on in the app settings.",
+                    stringResource(R.string.notify_settings_body),
                 )
             },
             confirmButton = {

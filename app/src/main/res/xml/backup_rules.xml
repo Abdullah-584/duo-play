@@ -4,6 +4,10 @@
      android:fullBackupContent.
 
      What the app stores, and why it is excluded:
+     Phase 4 fix: DataStore files live under files/datastore/, and
+     there is no "datastore" backup domain — the old
+     domain="datastore" exclusion was invalid and would not have
+     applied. The correct form is domain="file" path="datastore/".
      - datastore/ — DataStore preferences (duoplay_prefs): the local
        profile id + name, pair id, partner id + name, per-profile
        hearts balances, owned themes, daily claims and streak
@@ -28,6 +32,6 @@
      reset to defaults — an accepted trade-off for never restoring a
      session token. -->
 <full-backup-content>
-    <exclude domain="datastore" path="." />
+    <exclude domain="file" path="datastore/" />
     <exclude domain="database" path="." />
 </full-backup-content>

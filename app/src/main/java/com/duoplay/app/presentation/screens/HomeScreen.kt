@@ -58,12 +58,15 @@ import com.duoplay.app.core.util.DateUtils
 import com.duoplay.app.core.util.selectFeaturedGame
 import com.duoplay.app.core.util.totalGames
 import com.duoplay.app.domain.engine.HeartsEngine
+import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameStats
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.presentation.components.ChipRow
 import com.duoplay.app.presentation.components.DarkCard
+import com.duoplay.app.presentation.components.GhostButton
 import com.duoplay.app.presentation.components.GoldHeroCard
 import com.duoplay.app.presentation.components.HeartsPill
+import com.duoplay.app.presentation.components.LoadErrorBanner
 import com.duoplay.app.presentation.components.PrimaryButton
 import com.duoplay.app.presentation.navigation.DuoPlayRoute
 import com.duoplay.app.presentation.viewmodel.HeartsViewModel
@@ -131,8 +134,8 @@ fun HomeScreen(
 
     val pair = state.pair
     val isPaired = pair != null && pair.archivedAtEpochMs == null
-    val nameOne = state.displayName.ifBlank { "Player One" }
-    val nameTwo = state.partnerDisplayName ?: "Player Two"
+    val nameOne = state.displayName.ifBlank { stringResource(R.string.games_player_one_name) }
+    val nameTwo = state.partnerDisplayName ?: stringResource(R.string.games_player_two_name)
     val headToHead = state.headToHead
     val totalMatches = headToHead?.totalGames ?: 0
     val leaderId = headToHead?.leaderId
@@ -237,16 +240,19 @@ fun HomeScreen(
             LogoMark()
             Spacer(modifier = Modifier.width(DuoPlaySpacing.sm))
             Text(
-                text = "DuoPlay",
+                text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.ink,
                 modifier = Modifier.weight(1f),
             )
             Box(
-                modifier = Modifier.clickable(
-                    onClickLabel = openHeartsLabel,
-                    role = Role.Button,
-                ) { onNavigate(DuoPlayRoute.Hearts.route) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clickable(
+                        onClickLabel = openHeartsLabel,
+                        role = Role.Button,
+                    ) { onNavigate(DuoPlayRoute.Hearts.route) },
+                contentAlignment = Alignment.Center,
             ) {
                 HeartsPill(balance = heartsState.balance)
             }
@@ -304,6 +310,57 @@ fun HomeScreen(
         }
 
         Spacer(modifier = Modifier.height(DuoPlaySpacing.md))
+        // Load failure (Phase 3 item 5): Home's error used to be set
+        // but never rendered, so a failed load showed zero/empty
+        // values and a pairing prompt as if they were real.
+        if (state.loadError || heartsState.loadError) {
+            LoadErrorBanner(onRetry = {
+                viewModel.refresh()
+                heartsViewModel.refresh()
+            })
+            Spacer(modifier = Modifier.height(DuoPlaySpacing.md))
+        }
+        // Phase 2 Home invite: the partner started an online game
+        // recently — offer to join it directly. Only for a live
+        // pair (the ViewModel only subscribes then); Join navigates
+        // straight into that game in ONLINE mode, Dismiss hides the
+        // banner for that match for this session.
+        val activeInvite = state.activeMatchInvite
+        if (isPaired && activeInvite != null) {
+            DarkCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(DuoPlaySpacing.md)) {
+                    Text(
+                        text = stringResource(
+                            R.string.home_partner_started_game,
+                            activeInvite.gameType.title,
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
+                    )
+                    Spacer(modifier = Modifier.height(DuoPlaySpacing.sm))
+                    Row(horizontalArrangement = Arrangement.spacedBy(DuoPlaySpacing.sm)) {
+                        PrimaryButton(
+                            text = stringResource(R.string.home_invite_join),
+                            onClick = {
+                                onNavigate(
+                                    DuoPlayRoute.Game.create(
+                                        activeInvite.gameType.id,
+                                        GameMode.ONLINE,
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        GhostButton(
+                            text = stringResource(R.string.home_invite_dismiss),
+                            onClick = { viewModel.dismissActiveMatchInvite() },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(DuoPlaySpacing.md))
+        }
         if (!isPaired) {
             // ---- Pairing prompt (unpaired / archived pair) ----
             // An archived pair is not a live pairing: the card offers
@@ -522,7 +579,7 @@ fun HomeScreen(
                         role = Role.Button,
                     ) { onNavigate(DuoPlayRoute.Streak.route) },
             ) {
-                GoldHeroCard(modifier = Modifier.fillMaxWidth().height(140.dp)) {
+                GoldHeroCard(modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp)) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -556,7 +613,7 @@ fun HomeScreen(
                         role = Role.Button,
                     ) { onNavigate(DuoPlayRoute.Hearts.route) },
             ) {
-                DarkCard(modifier = Modifier.fillMaxWidth().height(140.dp)) {
+                DarkCard(modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp)) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -590,7 +647,7 @@ fun HomeScreen(
                         role = Role.Button,
                     ) { onNavigate(DuoPlayRoute.Challenges.route) },
             ) {
-                DarkCard(modifier = Modifier.fillMaxWidth().height(140.dp)) {
+                DarkCard(modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp)) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -718,10 +775,12 @@ fun HomeScreen(
                 ),
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.playerOne,
-                modifier = Modifier.clickable(
-                    onClickLabel = stringResource(R.string.duo_redesign_all_games_link, GameType.all().size),
-                    role = Role.Button,
-                ) { onNavigate(DuoPlayRoute.Games.route) },
+                modifier = Modifier
+                    .clickable(
+                        onClickLabel = stringResource(R.string.duo_redesign_all_games_link, GameType.all().size),
+                        role = Role.Button,
+                    ) { onNavigate(DuoPlayRoute.Games.route) }
+                    .heightIn(min = 48.dp),
             )
         }
         Spacer(modifier = Modifier.height(DuoPlaySpacing.sm))

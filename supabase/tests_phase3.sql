@@ -5,8 +5,27 @@
 --   1. supabase/schema.sql (or migration_hearts.sql for older projects)
 --   2. supabase/migration_phase2.sql
 --   3. supabase/migration_phase3.sql
+--   ... through supabase/migration_phase8.sql
 -- Do NOT run it before step 3: the Phase 3 functions, policies and
 -- triggers are what these tests exercise.
+--
+-- PHASE 8 CONTRACT (updated 2026-12-13): migration_phase8 revoked
+-- authenticated EXECUTE on the 3-argument claim_daily (only the
+-- 4-argument overload is client-callable), requires p_kind to be
+-- 'challenge' or exactly 'task:daily-<p_date>-task-[123]' with p_date
+-- today or yesterday, and requires p_xp to equal the server-derived
+-- FNV-1a-32 amount (challenge 50+10*(h%11) over
+-- 'duoplay:daily-xp:challenge:<date>', task N 50+10*(h%6) over
+-- 'duoplay:daily-xp:task:<N>:<date>'). T18 therefore claims through
+-- the 4-argument overload at the derived amount (computed in-test by
+-- pg_temp.duoplay_test_derived_xp, mirroring migration_phase8
+-- section 3b), keeps the repeat / invalid-kind negatives, adds
+-- wrong-XP and invented-task-kind negatives, and pins the 3-argument
+-- revocation as permission denied. T20's outsider claim likewise
+-- uses the 4-argument overload at the derived amount, so its
+-- rejection still proves not_pair_member rather than the revocation.
+-- Hearts expectations are unchanged; the daily claims now also bank
+-- the derived XP, which T18 asserts from the derived value.
 --
 -- How it works: the script creates its OWN test data (three users A
 -- and B who are paired, C who is an outsider, and D who has no
@@ -23,7 +42,7 @@
 --   T14 dare send charges A 20, B earns 10    -> A 430, B 210
 --   T16 match award: A wins (+10), B loses (+1) -> A 440, B 211
 --   T17 theme rose_blush costs 100            -> A 340
---   T18 daily challenge +15, task +5          -> A 360
+--   T18 daily challenge +15, task 1 +5 (4-arg, derived XP) -> A 360
 --   T19 restore 50 (limit, wrong price, repeat, wrong day rejected) -> A 310
 --
 -- HARNESS RULE (2026-12-11): the Supabase SQL Editor runs a pasted
@@ -70,7 +89,7 @@ begin
     delete from public.profiles where id in (
         '11111111-1111-1111-1111-111111111111',
         '22222222-2222-2222-2222-222222222222',
-        '33333333-3333-3333-333333333333',
+        '33333333-3333-3333-3333-333333333333',
         'dddddddd-dddd-dddd-dddd-dddddddddddd'
     );
     delete from public.daily_challenges where id = 'phase3-test-challenge';
@@ -135,6 +154,41 @@ begin
 
     raise notice 'SETUP done: pair 44444444 (A=500, B=200, C=outsider, D=no profile)';
 end $$;
+
+-- ---------------------------------------------------------------------------
+-- Test helper: the Phase 8 derived daily XP amount, implemented here
+-- independently (same FNV-1a-32 spec as migration_phase8 section 3b /
+-- EconomyServerRules.derivedDailyXpAmount) so the claim tests can
+-- send the exact amount for whatever today happens to be. pg_temp
+-- only: no public function is added.
+-- ---------------------------------------------------------------------------
+create or replace function pg_temp.duoplay_test_derived_xp(p_kind text, p_date text)
+returns int
+language plpgsql
+as $$
+declare
+    v_seed text;
+    v_bytes bytea;
+    v_hash bigint := 2166136261;
+    v_i int;
+begin
+    if p_kind = 'challenge' then
+        v_seed := 'duoplay:daily-xp:challenge:' || p_date;
+    else
+        v_seed := 'duoplay:daily-xp:task:'
+            || substring(p_kind from length(p_kind)) || ':' || p_date;
+    end if;
+    v_bytes := convert_to(v_seed, 'UTF8');
+    for v_i in 0 .. length(v_bytes) - 1 loop
+        v_hash := ((v_hash # get_byte(v_bytes, v_i)::bigint) * 16777619)
+            & 4294967295;
+    end loop;
+    return case when p_kind = 'challenge'
+        then 50 + 10 * (v_hash % 11)::int
+        else 50 + 10 * (v_hash % 6)::int
+    end;
+end;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- T1: the outsider cannot READ the pair's data.
@@ -948,6 +1002,11 @@ select set_config('request.jwt.claims', null, true);
 
 -- ---------------------------------------------------------------------------
 -- T18: daily claims pay once per day per kind; invalid kinds fail.
+-- Phase 8 contract: claims go through the 4-argument overload at the
+-- exact derived XP amount, the task kind is the real daily task id
+-- for today, a wrong XP amount is invalid_xp, an invented task kind
+-- is invalid_kind, and the 3-argument overload is permission denied
+-- for authenticated (EXECUTE revoked).
 -- ---------------------------------------------------------------------------
 select set_config('duoplay.internal_write', 'off', true);
 set role authenticated;
@@ -956,29 +1015,101 @@ do $$
 declare
     v_failed boolean := false;
     v_today text := to_char(current_date, 'YYYY-MM-DD');
+    v_task1 text := 'task:daily-' || to_char(current_date, 'YYYY-MM-DD') || '-task-1';
+    v_task2 text := 'task:daily-' || to_char(current_date, 'YYYY-MM-DD') || '-task-2';
+    v_challenge_xp int := pg_temp.duoplay_test_derived_xp('challenge', to_char(current_date, 'YYYY-MM-DD'));
+    v_task1_xp int;
+    v_wrong_xp int;
+    v_gained int;
+    v_total int;
 begin
-    perform public.claim_daily('44444444-4444-4444-4444-444444444444', 'challenge', v_today);
-    perform public.claim_daily('44444444-4444-4444-4444-444444444444', 'task:win-3-games', v_today);
+    v_task1_xp := pg_temp.duoplay_test_derived_xp(v_task1, v_today);
 
+    select xp_gained, total_xp into v_gained, v_total
+    from public.claim_daily('44444444-4444-4444-4444-444444444444', 'challenge', v_today, v_challenge_xp);
+    if v_gained <> v_challenge_xp or v_total <> v_challenge_xp then
+        raise exception 'FAIL T18: challenge claim gained=% total=% (expected derived %)',
+            v_gained, v_total, v_challenge_xp;
+    end if;
+    select xp_gained, total_xp into v_gained, v_total
+    from public.claim_daily('44444444-4444-4444-4444-444444444444', v_task1, v_today, v_task1_xp);
+    if v_gained <> v_task1_xp or v_total <> v_challenge_xp + v_task1_xp then
+        raise exception 'FAIL T18: task claim gained=% total=% (expected derived % / %)',
+            v_gained, v_total, v_task1_xp, v_challenge_xp + v_task1_xp;
+    end if;
+
+    -- Repeat at the correct derived amount: already_claimed (not
+    -- invalid_xp), and nothing banked twice.
     begin
-        perform public.claim_daily('44444444-4444-4444-4444-444444444444', 'challenge', v_today);
+        perform public.claim_daily('44444444-4444-4444-4444-444444444444', 'challenge', v_today, v_challenge_xp);
     exception when others then
         v_failed := true;
+        if sqlerrm not like '%already_claimed%' then
+            raise exception 'FAIL T18: repeat challenge claim rejected with the wrong error: %', sqlerrm;
+        end if;
     end;
     if not v_failed then
         raise exception 'FAIL T18: second challenge claim on the same day succeeded';
     end if;
 
+    -- Wrong XP on a fresh task: invalid_xp.
+    v_wrong_xp := case when pg_temp.duoplay_test_derived_xp(v_task2, v_today) >= 100
+        then pg_temp.duoplay_test_derived_xp(v_task2, v_today) - 10
+        else pg_temp.duoplay_test_derived_xp(v_task2, v_today) + 10 end;
     v_failed := false;
     begin
-        perform public.claim_daily('44444444-4444-4444-4444-444444444444', 'weekly', v_today);
+        perform public.claim_daily('44444444-4444-4444-4444-444444444444', v_task2, v_today, v_wrong_xp);
     exception when others then
         v_failed := true;
+        if sqlerrm not like '%invalid_xp%' then
+            raise exception 'FAIL T18: wrong-XP task claim rejected with the wrong error: %', sqlerrm;
+        end if;
+    end;
+    if not v_failed then
+        raise exception 'FAIL T18: task claim with wrong XP % succeeded', v_wrong_xp;
+    end if;
+
+    -- Invented task kind (the pre-Phase-8 form) and unknown kind.
+    v_failed := false;
+    begin
+        perform public.claim_daily('44444444-4444-4444-4444-444444444444', 'task:win-3-games', v_today, 50);
+    exception when others then
+        v_failed := true;
+        if sqlerrm not like '%invalid_kind%' then
+            raise exception 'FAIL T18: invented task kind rejected with the wrong error: %', sqlerrm;
+        end if;
+    end;
+    if not v_failed then
+        raise exception 'FAIL T18: claim with invented kind task:win-3-games succeeded';
+    end if;
+
+    v_failed := false;
+    begin
+        perform public.claim_daily('44444444-4444-4444-4444-444444444444', 'weekly', v_today, 100);
+    exception when others then
+        v_failed := true;
+        if sqlerrm not like '%invalid_kind%' then
+            raise exception 'FAIL T18: weekly kind rejected with the wrong error: %', sqlerrm;
+        end if;
     end;
     if not v_failed then
         raise exception 'FAIL T18: claim with kind weekly succeeded';
     end if;
-    raise notice 'PASS T18a: challenge (+15) and task (+5) paid once; repeats and invalid kind rejected';
+
+    -- The 3-argument overload is internal-only since Phase 8.
+    v_failed := false;
+    begin
+        perform public.claim_daily('44444444-4444-4444-4444-444444444444', 'challenge', v_today);
+    exception when others then
+        v_failed := true;
+        if sqlerrm not like '%permission denied%' then
+            raise exception 'FAIL T18: 3-arg claim_daily rejected with the wrong error: %', sqlerrm;
+        end if;
+    end;
+    if not v_failed then
+        raise exception 'FAIL T18: 3-arg claim_daily as authenticated succeeded';
+    end if;
+    raise notice 'PASS T18a: challenge (+15) and task 1 (+5) paid once at derived XP; repeat, wrong XP, invalid kinds and 3-arg claim rejected';
 end $$;
 reset role;
 select set_config('request.jwt.claims', null, true);
@@ -986,12 +1117,20 @@ select set_config('request.jwt.claims', null, true);
 do $$
 declare
     v_a int;
+    v_xp int;
+    v_expected_xp int;
+    v_today text := to_char(current_date, 'YYYY-MM-DD');
 begin
-    select hearts_balance into v_a from public.profiles where id = '11111111-1111-1111-1111-111111111111';
+    v_expected_xp := pg_temp.duoplay_test_derived_xp('challenge', v_today)
+        + pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-1', v_today);
+    select hearts_balance, xp into v_a, v_xp from public.profiles where id = '11111111-1111-1111-1111-111111111111';
     if v_a <> 360 then
         raise exception 'FAIL T18: expected A balance 360 (340 + 15 + 5), got %', v_a;
     end if;
-    raise notice 'PASS T18b: A=360 after the daily claims';
+    if v_xp <> v_expected_xp then
+        raise exception 'FAIL T18: expected A xp % (derived challenge + task 1), got %', v_expected_xp, v_xp;
+    end if;
+    raise notice 'PASS T18b: A=360 and xp=% (derived) after the daily claims', v_expected_xp;
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -1198,10 +1337,19 @@ begin
     exception when others then v_failed := true; end;
     if not v_failed then raise exception 'FAIL T20: outsider spend_hearts succeeded'; end if;
 
+    -- 4-argument overload at the derived amount, so the rejection
+    -- proves not_pair_member (the 3-argument overload would now fail
+    -- earlier, with permission denied, for any authenticated caller).
     v_failed := false;
     begin
-        perform public.claim_daily('44444444-4444-4444-4444-444444444444', 'challenge', v_today);
-    exception when others then v_failed := true; end;
+        perform public.claim_daily('44444444-4444-4444-4444-444444444444', 'challenge', v_today,
+            pg_temp.duoplay_test_derived_xp('challenge', v_today));
+    exception when others then
+        v_failed := true;
+        if sqlerrm not like '%not_pair_member%' then
+            raise exception 'FAIL T20: outsider claim_daily rejected with the wrong error: %', sqlerrm;
+        end if;
+    end;
     if not v_failed then raise exception 'FAIL T20: outsider claim_daily succeeded'; end if;
 
     v_failed := false;

@@ -2,6 +2,7 @@ package com.duoplay.app.data.repository
 
 import com.duoplay.app.core.util.AuthValidation
 import com.duoplay.app.core.util.LocalPairFactory
+import com.duoplay.app.data.local.LocalDataEpoch
 import com.duoplay.app.data.local.PreferencesStore
 import com.duoplay.app.domain.model.Pair
 import com.duoplay.app.domain.repository.PairingRepository
@@ -41,7 +42,17 @@ class LocalPairingRepository @Inject constructor(
 
     private var cachedPair: Pair? = null
 
+    /** Epoch the cached pair belongs to; a bump drops the cache. */
+    private var cachedEpoch: Long = LocalDataEpoch.generation
+
     override suspend fun myPair(): Pair? {
+        // Sign-out/deletion wiped preferences and bumped the epoch:
+        // the cached pair is the previous user's and must not be
+        // served to the next account (Phase 3 item 4).
+        if (cachedEpoch != LocalDataEpoch.generation) {
+            cachedPair = null
+            cachedEpoch = LocalDataEpoch.generation
+        }
         cachedPair?.let { return it }
         val pairId = prefs.getPairId() ?: return null
         return Pair(

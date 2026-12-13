@@ -2,9 +2,11 @@ package com.duoplay.app.presentation.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.duoplay.app.data.local.PreferencesStore
 import com.duoplay.app.domain.model.Pair
 import com.duoplay.app.domain.repository.AuthRepository
 import com.duoplay.app.domain.repository.PairingRepository
+import com.duoplay.app.notifications.ReminderScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -24,6 +26,12 @@ data class PairingUiState(
     val creating: Boolean = false,
     val addingPartner: Boolean = false,
     /**
+     * True when the pair itself could not be loaded (Phase 3
+     * item 5): the screen shows "Couldn't load — Retry" instead of
+     * presenting "not paired" as fact. Retry is [PairingViewModel.refresh].
+     */
+    val loadError: Boolean = false,
+    /**
      * True when Supabase is configured: the pairing flow is the
      * invite code (create / join). False offline: the flow is "add
      * your partner by name" on this phone, and the invite-code calls
@@ -36,6 +44,8 @@ data class PairingUiState(
 class PairingViewModel @Inject constructor(
     private val pairingRepository: PairingRepository,
     private val authRepository: AuthRepository,
+    private val preferencesStore: PreferencesStore,
+    private val reminderScheduler: ReminderScheduler,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(PairingUiState())
@@ -68,6 +78,9 @@ class PairingViewModel @Inject constructor(
         pairChangesJob = viewModelScope.launch {
             try {
                 pairingRepository.observeMyPair().collect { pair ->
+                    if (pair != null && pair.archivedAtEpochMs != null) {
+                        clearArchivedPairState(pair.id)
+                    }
                     if (pair != _state.value.pair) {
                         _state.update { it.copy(pair = pair, loading = false) }
                     }
@@ -108,6 +121,21 @@ class PairingViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Pair-scoped live-state cleanup for an archived pair (Phase 3
+     * item 4): its chat last-read watermark entry and its note
+     * reminders (notification text carries note title/body) do not
+     * carry past the unpair. History stays readable by design
+     * (Phase 4 archive), and the user's profile/theme/hearts are
+     * untouched. Idempotent, so it also runs when an archived pair
+     * is merely observed — e.g. the partner unpaired while this
+     * phone was closed.
+     */
+    private suspend fun clearArchivedPairState(pairId: String) {
+        runCatching { preferencesStore.clearChatLastRead(pairId) }
+        runCatching { reminderScheduler.cancelNoteReminders() }
+    }
+
     override fun onCleared() {
         pairChangesJob?.cancel()
         super.onCleared()
@@ -115,14 +143,33 @@ class PairingViewModel @Inject constructor(
 
     fun refresh() {
         viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
-            val pair = pairingRepository.myPair()
-            _state.update {
-                it.copy(
-                    loading = false,
-                    pair = pair,
-                    onlineConfigured = authRepository.isConfigured(),
-                )
+            _state.update { it.copy(loading = true, error = null, loadError = false) }
+            try {
+                val pair = pairingRepository.myPair()
+                if (pair != null && pair.archivedAtEpochMs != null) {
+                    clearArchivedPairState(pair.id)
+                }
+                // Online with no readable profile, "no pair" cannot
+                // be trusted: myPair() also returns null when its
+                // read fails, and presenting that as "not paired"
+                // would invite a duplicate pairing. Surface a load
+                // error with Retry instead (Phase 3 item 5).
+                // Offline a null profile/pair is legitimate local
+                // state and never an error.
+                val online = authRepository.isConfigured()
+                val profileMissing = online && authRepository.currentProfile() == null
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        pair = pair,
+                        onlineConfigured = online,
+                        loadError = profileMissing,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(loading = false, loadError = true) }
             }
         }
     }
@@ -180,8 +227,12 @@ class PairingViewModel @Inject constructor(
 
     fun unpair() {
         viewModelScope.launch {
+            val pairId = _state.value.pair?.id
             val result = pairingRepository.unpair()
             result.onSuccess {
+                // Archived, not deleted: history stays readable.
+                // Only pair-scoped live state is cleared.
+                if (pairId != null) clearArchivedPairState(pairId)
                 _state.update { it.copy(pair = null, inviteCode = null) }
             }.onFailure { error ->
                 _state.update { it.copy(error = error.message) }

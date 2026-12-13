@@ -65,6 +65,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayColors
 import com.duoplay.app.core.theme.DuoPlayShapes
@@ -235,9 +237,10 @@ fun PlayerChip(
     isActive: Boolean = false,
 ) {
     val colors = DuoPlayThemeTokens.colors
+    val chipDescription = stringResource(R.string.duo_player_chip_description, name, player.mark, score)
     Row(
         modifier = modifier
-            .semantics { contentDescription = "$name, ${player.mark}, $score points" }
+            .semantics { contentDescription = chipDescription }
             .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -266,6 +269,8 @@ fun PlayerChip(
                 text = name,
                 style = MaterialTheme.typography.titleMedium,
                 color = playerText(colors, player),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "$score",
@@ -309,7 +314,7 @@ fun TurnPill(
         }
         Spacer(modifier = Modifier.width(DuoPlaySpacing.xs))
         Text(
-            text = "$playerName to move",
+            text = stringResource(R.string.duo_to_move, playerName),
             style = MaterialTheme.typography.titleMedium,
             color = playerText(colors, player),
         )
@@ -350,7 +355,7 @@ fun GameTile(
                 onClick = onClick,
                 modifier = modifier
                     .fillMaxWidth()
-                    .height(148.dp),
+                    .heightIn(min = 148.dp),
                 shape = DuoPlayShapes.card,
                 colors = CardDefaults.cardColors(containerColor = colors.paper),
             ) {
@@ -389,7 +394,7 @@ fun GameTile(
         GameTileVariant.Medium -> {
             Card(
                 onClick = onClick,
-                modifier = modifier.height(132.dp),
+                modifier = modifier.heightIn(min = 132.dp),
                 shape = DuoPlayShapes.card,
                 colors = CardDefaults.cardColors(containerColor = colors.paper),
             ) {
@@ -488,6 +493,9 @@ fun ScoreCard(
     crownedPlayer: PlayerSide? = null,
 ) {
     val colors = DuoPlayThemeTokens.colors
+    val scoreBarDescription = stringResource(
+        R.string.duo_score_bar_description, playerOneName, scoreOne, playerTwoName, scoreTwo,
+    )
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = DuoPlayShapes.card,
@@ -530,9 +538,7 @@ fun ScoreCard(
                     .fillMaxWidth()
                     .height(8.dp)
                     .background(colors.line, DuoPlayShapes.chip)
-                    .semantics {
-                        contentDescription = "$playerOneName $scoreOne, $playerTwoName $scoreTwo"
-                    },
+                    .semantics { contentDescription = scoreBarDescription },
             ) {
                 // Each side gets at least weight 1, so a 0–0 game shows
                 // an even split instead of an empty bar.
@@ -591,15 +597,20 @@ fun CrownBadge(modifier: Modifier = Modifier) {
 fun RewardPill(
     hearts: Int,
     modifier: Modifier = Modifier,
-    label: String = "hearts",
+    label: String? = null,
 ) {
     val colors = DuoPlayThemeTokens.colors
+    val pillDescription = stringResource(
+        R.string.duo_reward_pill_description,
+        hearts,
+        label ?: stringResource(R.string.duo_hearts_label),
+    )
     Row(
         modifier = modifier
             .background(colors.reward, DuoPlayShapes.chip)
             .padding(horizontal = DuoPlaySpacing.sm, vertical = DuoPlaySpacing.xs)
             .heightIn(min = 32.dp)
-            .semantics { contentDescription = "$hearts $label" },
+            .semantics { contentDescription = pillDescription },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -728,12 +739,13 @@ private data class BottomNavTab(val id: String, val label: String, val icon: Ima
 @Composable
 fun HeartsPill(balance: Int) {
     val colors = DuoPlayThemeTokens.colors
+    val pillDescription = stringResource(R.string.duo_hearts_pill_description, balance)
     Row(
         modifier = Modifier
             .background(colors.reward, DuoPlayShapes.chip)
             .padding(horizontal = DuoPlaySpacing.sm, vertical = DuoPlaySpacing.xs)
             .heightIn(min = 32.dp)
-            .semantics { contentDescription = "$balance hearts" },
+            .semantics { contentDescription = pillDescription },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -820,7 +832,7 @@ fun DuoBottomNav(currentTab: String, onTabSelected: (String) -> Unit) {
                     .weight(1f)
                     .heightIn(min = 56.dp)
                     .clip(DuoPlayShapes.chip)
-                    .clickable { onTabSelected(tab.id) }
+                    .clickable(role = Role.Tab) { onTabSelected(tab.id) }
                     .semantics {
                         contentDescription = tab.label
                         selected = isSelected
@@ -890,7 +902,7 @@ fun ChipRow(options: List<String>, selected: String, onSelected: (String) -> Uni
                         DuoPlayShapes.chip,
                     )
                     .clip(DuoPlayShapes.chip)
-                    .clickable { onSelected(option) }
+                    .clickable(role = Role.RadioButton) { onSelected(option) }
                     .semantics { this.selected = isSelected }
                     .padding(horizontal = DuoPlaySpacing.md, vertical = DuoPlaySpacing.sm),
                 contentAlignment = Alignment.Center,
@@ -956,10 +968,10 @@ fun SegmentedControl(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(40.dp)
+                    .heightIn(min = 48.dp)
                     .then(segmentBackground)
                     .clip(DuoPlayShapes.chip)
-                    .clickable { onSelected(option) }
+                    .clickable(role = Role.RadioButton) { onSelected(option) }
                     .semantics { this.selected = isSelected },
                 contentAlignment = Alignment.Center,
             ) {

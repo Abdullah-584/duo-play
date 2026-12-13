@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.ui.semantics.Role
 import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayShapes
 import com.duoplay.app.core.theme.DuoPlaySpacing
@@ -60,6 +61,7 @@ import com.duoplay.app.presentation.components.DarkCard
 import com.duoplay.app.presentation.components.GoldHeroCard
 import com.duoplay.app.presentation.components.HeartsPill
 import com.duoplay.app.presentation.components.IconChip
+import com.duoplay.app.presentation.components.LoadErrorBanner
 import com.duoplay.app.presentation.components.NotificationPermissionDialogs
 import com.duoplay.app.presentation.components.PrimaryButton
 import com.duoplay.app.presentation.components.RefHeader
@@ -166,7 +168,11 @@ fun StreakScreen(
                 .size(48.dp)
                 .clip(CircleShape)
                 .background(colors.surfaceElevated)
-                .clickable(onClick = onBack),
+                .clickable(
+                    onClickLabel = stringResource(R.string.back),
+                    role = Role.Button,
+                    onClick = onBack,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -181,6 +187,15 @@ fun StreakScreen(
             stringResource(R.string.streak),
         ) {
             HeartsPill(heartsState.balance)
+        }
+        // The streak itself comes from HomeViewModel: its failure
+        // banners at the top, not just the hearts ledger's, so a
+        // zero streak is never presented as real after a failed load.
+        if (heartsState.loadError || homeState.loadError) {
+            LoadErrorBanner(onRetry = {
+                heartsViewModel.refresh()
+                homeViewModel.refresh()
+            })
         }
         // Gold hero card: giant streak, best pill, next-day line.
         GoldHeroCard {
@@ -259,10 +274,13 @@ fun StreakScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(colors.surfaceElevated)
-                            .clickable { shownMonth = shownMonth.minusMonths(1) },
+                            .clickable(
+                                onClickLabel = stringResource(R.string.rewards_streak_previous_month),
+                                role = Role.Button,
+                            ) { shownMonth = shownMonth.minusMonths(1) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -279,11 +297,13 @@ fun StreakScreen(
                     )
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(colors.surfaceElevated)
                             .clickable(
                                 enabled = shownMonth < currentMonth,
+                                onClickLabel = stringResource(R.string.rewards_streak_next_month),
+                                role = Role.Button,
                             ) { shownMonth = shownMonth.plusMonths(1) },
                         contentAlignment = Alignment.Center,
                     ) {

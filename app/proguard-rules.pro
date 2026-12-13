@@ -37,7 +37,11 @@
 # generic decode call — which is every Supabase row and RPC param in
 # this app (Profile, Pair, MatchRecord, Note, ChatMessage, LiveMove,
 # the hearts RPC params). Applies to domain/model + data classes.
--keepattributes *Annotation*, InnerClasses
+# Phase 4 audit addition: Signature — generic type signatures
+# (e.g. List<Profile>) must survive for reflective serializer lookup
+# through Supabase/Ktor generic decode paths; without it R8 may strip
+# the type argument and decoding fails only in the release build.
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.**
 -keepclassmembers @kotlinx.serialization.Serializable class ** {
     *** Companion;
@@ -71,3 +75,20 @@
 # stay readable after minification.
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# --- Phase 4 audit notes (2026-12-13, no rules added beyond Signature) ---
+# - Enum valueOf(name) is used for persisted/nav values (GameMode,
+#   TreatStatus, DareStatus, PlayerId, ShipType, ReactionPhase,
+#   BotDifficulty): R8 preserves enum constant names for
+#   name()/valueOf(), so no keep is needed — but verify on the release
+#   build (open a saved match / treat / dare after upgrade).
+# - Navigation uses string routes (DuoPlayRoute.route), not
+#   @Serializable type-safe routes: no keep needed.
+# - Compose, DataStore, ZXing, OkHttp/Ktor, WorkManager, Hilt and Room
+#   ship consumer rules in their AARs; the app-level keeps above cover
+#   only app classes (entities/DAOs/database + generated _Impl via the
+#   RoomDatabase-subclass rule, Hilt generated components, the two
+#   workers whose class names are persisted in WorkManager's DB, and
+#   every @Serializable DTO incl. Supabase-internal ones).
+# - No Log/println calls exist in app code, so no
+#   -assumenosideeffects log-stripping rule is needed.

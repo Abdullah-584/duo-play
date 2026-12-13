@@ -1508,7 +1508,7 @@ were built against). Supabase stays 3.0.2 / Ktor 3.0.1; AGP 8.5.2 / Kotlin
 
 1. Use Android Studio **Panda 3 | 2025.3.3 (Patch 1 recommended)** or newer.
    Open this folder. Let it download Gradle 9.3.1 and the Android SDK
-   (compileSdk 36, minSdk 26). Needs about 4 GB free RAM for the Gradle
+   (compileSdk 37, minSdk 26). Needs about 4 GB free RAM for the Gradle
    daemon — close other apps if the daemon is killed.
 2. Copy `local.properties.example` to `local.properties` and fill in your
    Supabase URL + anon key (see `supabase/SETUP.md`). Without keys the app
@@ -1626,12 +1626,16 @@ standalone total is **818/818** (see the post-v1.13 note below and
    choices" row. All of it is gone with the ads — there is no
    consent form any more.
 3. **Privacy policy + account deletion.** Settings has a "Privacy
-   policy" row opening `AppLinks.PRIVACY_POLICY_URL` — a
-   clearly-marked placeholder (`https://example.com/duoplay/…`):
-   Muhammad must host the policy and replace the URL (same for the
-   account-deletion web page; draft text in
-   `docs/account-deletion-page.md`, Play's web-deletion
-   requirement). In-app deletion is server-side: new rerunnable
+   policy" row opening `AppLinks.PRIVACY_POLICY_URL`. Since
+   programme v2 Phase 4 (2026-12-13) both pages are real static
+   HTML in `docs/privacy-policy.html` and
+   `docs/account-deletion.html`, written from the app's actual data
+   use, and AppLinks points at GitHub Pages
+   (`https://abdullah-584.github.io/duo-play/…`). Muhammad must push
+   the files and enable Pages (Settings → Pages → Deploy from
+   branch `main`, folder `/docs`) for the URLs to go live; a Gradle
+   guard (`verifyNoPlaceholderUrls`) fails release builds if a
+   placeholder URL ever returns. See `docs/RELEASE_CHECKLIST.md`. In-app deletion is server-side: new rerunnable
    `supabase/migration_phase5.sql` adds `delete_my_account()`
    (SECURITY DEFINER, granted to `authenticated` only, takes no
    arguments so a caller can only delete themselves). It deletes the
@@ -1663,9 +1667,24 @@ standalone total is **818/818** (see the post-v1.13 note below and
    (`*.jks` / `*.keystore` are git-ignored). Muhammad creates his
    own on his PC, in the project root:
    `keytool -genkeypair -v -keystore duoplay-release.keystore -alias duoplay -keyalg RSA -keysize 2048 -validity 10000`
+   (RSA 2048, ~27 years validity — past Play's 2033 minimum. Let
+   keytool prompt for the store/key passwords; do NOT pass
+   `-storepass` on the command line, it lands in shell history.)
    then fills in the four `release.*` properties from
    `local.properties.example`. Back up the keystore + passwords
-   somewhere safe: losing them means a new app listing.
+   somewhere safe (offline copy, not only on the PC). Enrol in
+   **Play App Signing** when creating the Play listing: this
+   keystore then becomes only the *upload* key and Google holds the
+   app signing key, so a lost upload key can be reset via Play
+   Console support. Without Play App Signing, losing this keystore
+   means a new app listing. The Play upload build MUST use the
+   opt-in signing guard so a debug-signed bundle can never be
+   uploaded by mistake:
+   `gradlew.bat bundleRelease -Pduoplay.requireReleaseSigning=true`
+   (or env `DUOPLAY_REQUIRE_RELEASE_SIGNING=1`). With the guard on
+   and no keystore configured, the build fails immediately with a
+   clear message. Default is off so CI/local `assembleRelease`
+   stays green without a keystore.
 5. **R8 + resource shrinking.** Release now sets
    `isMinifyEnabled = true` + `isShrinkResources = true`.
    `proguard-rules.pro` was rewritten from the audit: the Firebase
@@ -1988,7 +2007,8 @@ gradlew.bat testDebugUnitTest
 gradlew.bat lint
 gradlew.bat assembleDebug
 gradlew.bat assembleRelease
-gradlew.bat bundleRelease
+:: Play upload build — signing guard ON (fails if no keystore):
+gradlew.bat bundleRelease -Pduoplay.requireReleaseSigning=true
 ```
 
 What to check: `app/schemas/` gains the v3 schema JSON (commit it);

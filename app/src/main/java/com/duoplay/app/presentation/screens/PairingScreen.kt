@@ -43,11 +43,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.foundation.layout.heightIn
 import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayShapes
 import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.presentation.components.DarkCard
 import com.duoplay.app.presentation.components.GhostButton
+import com.duoplay.app.presentation.components.LoadErrorBanner
 import com.duoplay.app.presentation.components.PrimaryButton
 import com.duoplay.app.presentation.viewmodel.PairingViewModel
 import com.google.zxing.BarcodeFormat
@@ -206,7 +208,7 @@ fun PairingScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp),
+                                .heightIn(min = 48.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             CircularProgressIndicator(color = colors.playerOne)
@@ -260,11 +262,11 @@ fun PairingScreen(
                                     type = "text/plain"
                                     putExtra(
                                         Intent.EXTRA_TEXT,
-                                        "Join me on DuoPlay: duoplay://join/$code",
+                                        context.getString(R.string.pairing_share_invite_text, code),
                                     )
                                 }
                                 context.startActivity(
-                                    Intent.createChooser(intent, "Share invite link"),
+                                    Intent.createChooser(intent, context.getString(R.string.share_invite_link)),
                                 )
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -274,7 +276,7 @@ fun PairingScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp),
+                                    .heightIn(min = 48.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 CircularProgressIndicator(color = colors.playerOne)
@@ -321,7 +323,7 @@ fun PairingScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp),
+                                .heightIn(min = 48.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             CircularProgressIndicator(color = colors.playerOne)
@@ -336,6 +338,11 @@ fun PairingScreen(
                     }
                 }
             }
+        }
+
+        if (state.loadError) {
+            Spacer(modifier = Modifier.height(12.dp))
+            LoadErrorBanner(onRetry = { viewModel.refresh() })
         }
 
         state.error?.let { error ->

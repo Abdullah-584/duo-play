@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DuoPlay network security config (Phase 4 audit).
+     Cleartext HTTP is forbidden app-wide: the only endpoints are the
+     Supabase project URL (SupabaseConfig already requires https://)
+     and the https privacy-policy / account-deletion pages. No
+     http:// endpoint exists in code; this makes that a platform
+     guarantee instead of a convention, and blocks any future
+     accidental cleartext call (including from a library) at runtime.
+     Default trust anchors (system CAs) are kept explicitly; no
+     user-installed CA is trusted, so a MITM with a user cert cannot
+     intercept Supabase traffic. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -14,9 +14,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
@@ -24,15 +26,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayShapes
 import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.core.util.GameBoardSnapshot
 import com.duoplay.app.core.util.ticTacToeLastMove
 import com.duoplay.app.core.util.ticTacToeWinningLine
+import com.duoplay.app.core.util.rangeToApply
 import com.duoplay.app.domain.engine.TicTacToeEngine
 import com.duoplay.app.domain.engine.TicTacToeMove
 import com.duoplay.app.domain.model.GameMode
@@ -63,6 +68,7 @@ fun TicTacToeScreen(
      */
     onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    val context = LocalContext.current
     val session = viewModel.session
     val engine = remember { TicTacToeEngine() }
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
@@ -93,9 +99,19 @@ fun TicTacToeScreen(
     // Live online play (Tic Tac Toe is the reference game wired
     // end-to-end; the other games use the same pattern, see README).
     val onlineMoves by viewModel.onlineMoves.collectAsState()
+    val onlineMatchId by viewModel.onlineMatchId.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
     val onlineIsMyTurn by viewModel.onlineIsMyTurn.collectAsState()
     val onlineSyncState by viewModel.onlineSyncState.collectAsState()
+
+    // Phase 2 input gate: online taps only once the match is READY
+    // (id known, initial moves applied, channel subscribed) and it
+    // is this device's turn. On one shared phone (online not
+    // configured) both players tap here, so the turn half is skipped
+    // and only READY gates. Local/bot modes are unaffected.
+    val onlineInputEnabled = effectiveMode != GameMode.ONLINE ||
+        (onlineConnection == OnlineConnectionState.READY &&
+            (!onlineConfigured || onlineIsMyTurn))
 
     fun onlineRecord(): MatchRecord = MatchRecord(
         id = UUID.randomUUID().toString(),
@@ -118,21 +134,36 @@ fun TicTacToeScreen(
         }
     }
 
-    // Replay the whole ordered move list from a fresh game on each
-    // change, in sequence order. Re-applying a move onto the current
-    // board is a no-op in this engine (the cell is occupied), so
-    // folding onto the current state happens to work — but replaying
-    // from fresh keeps the fold identical to the other strict games
-    // and immune to any future engine change, and it also handles
-    // rejoining a match the partner already started.
-    LaunchedEffect(onlineMoves) {
+    // Phase 2 incremental fold: fold only the new tail of the move
+    // list onto the already-folded board. The folded board is kept
+    // separate from the displayed [state] because the displayed
+    // board already includes this device's optimistic move, and the
+    // same move then arrives in the list — folding the tail onto
+    // the display would apply it twice in engines where re-applying
+    // is not a no-op. A range starting at 0 (first fold, rejoin,
+    // list reset) rebuilds from a fresh game, exactly as the old
+    // full replay did.
+    var appliedOnlineCount by remember(onlineMatchId) { mutableIntStateOf(0) }
+    var foldedOnlineState by remember(onlineMatchId) { mutableStateOf(engine.newGame()) }
+    LaunchedEffect(onlineMoves, onlineMatchId) {
         if (effectiveMode == GameMode.ONLINE) {
-            var next = engine.newGame()
-            for (move in onlineMoves) {
-                val parsed = engine.moveFromJson(move.moveJson) ?: continue
-                next = engine.applyMove(next, parsed)
+            val range = rangeToApply(appliedOnlineCount, onlineMoves.size)
+            if (range != null) {
+                var next = if (range.first == 0) engine.newGame() else foldedOnlineState
+                for (i in range) {
+                    val parsed = engine.moveFromJson(onlineMoves[i].moveJson) ?: continue
+                    next = engine.applyMove(next, parsed)
+                }
+                foldedOnlineState = next
+                appliedOnlineCount = onlineMoves.size
+                if (next != state) state = next
+            } else if (onlineMoves.isEmpty() && foldedOnlineState != state) {
+                // New match (incl. start-new from a resume offer):
+                // the folded board was reset by the match-id key,
+                // so the display resets with it even though no
+                // move has arrived yet.
+                state = foldedOnlineState
             }
-            if (next != state) state = next
         }
     }
 
@@ -177,12 +208,12 @@ fun TicTacToeScreen(
     }
 
     val turnText = when {
-        gameOver && winner != null -> if (winner == PlayerId.ONE) "$nameOne wins this round" else "$nameTwo wins this round"
-        gameOver -> "Draw"
+        gameOver && winner != null -> if (winner == PlayerId.ONE) stringResource(R.string.games_tic_tac_toe_wins_this_round, nameOne) else stringResource(R.string.games_tic_tac_toe_wins_this_round, nameTwo)
+        gameOver -> stringResource(R.string.draw)
         effectiveMode == GameMode.ONLINE && onlineConfigured ->
-            if (onlineIsMyTurn) "Your move" else "Waiting for your partner"
-        state.currentPlayer == PlayerId.ONE -> "$nameOne to move (X)"
-        else -> if (effectiveMode == GameMode.BOT) "Bot is thinking (O)" else "$nameTwo to move (O)"
+            if (onlineIsMyTurn) stringResource(R.string.games_your_move_text) else stringResource(R.string.games_waiting_for_partner_text)
+        state.currentPlayer == PlayerId.ONE -> stringResource(R.string.games_tic_tac_toe_to_move_x, nameOne)
+        else -> if (effectiveMode == GameMode.BOT) stringResource(R.string.games_connect_four_bot_is_thinking_o) else stringResource(R.string.games_tic_tac_toe_to_move_o, nameTwo)
     }
 
     // Phase 6 board: the last move (for the tint and the placement
@@ -201,12 +232,12 @@ fun TicTacToeScreen(
     fun onCellTap(cell: Int) {
         if (gameOver) return
         if (effectiveMode == GameMode.BOT && state.currentPlayer == PlayerId.TWO) return
-        if (effectiveMode == GameMode.ONLINE && onlineConfigured) {
-            // Two devices: only move on this device's turn, and never
-            // while a partner move is still missing (a gap in the
-            // sequence), or the boards diverge.
-            if (!onlineIsMyTurn) return
-            if (onlineSyncState.bufferedMoves.isNotEmpty()) return
+        if (effectiveMode == GameMode.ONLINE) {
+            // Only move once READY and on this device's turn, and
+            // never while a partner move is still missing (a gap in
+            // the sequence), or the boards diverge.
+            if (!onlineInputEnabled) return
+            if (onlineConfigured && onlineSyncState.bufferedMoves.isNotEmpty()) return
         }
         if (cell !in 0..8) return
         val move = TicTacToeMove(cell)
@@ -229,7 +260,7 @@ fun TicTacToeScreen(
         recordError = recordError,
         onRetryRecord = { viewModel.retryRecordMatch() },
         onDismissRecordError = { viewModel.clearRecordError() },
-        title = "Tic Tac Toe",
+        title = stringResource(R.string.games_tic_tac_toe_tic_tac_toe),
         scoreOne = scoreOne,
         scoreTwo = scoreTwo,
         turnText = turnText,
@@ -241,7 +272,7 @@ fun TicTacToeScreen(
         turnPlayerName = if (state.currentPlayer == PlayerId.ONE) {
             nameOne
         } else if (effectiveMode == GameMode.BOT) {
-            "Bot"
+            stringResource(R.string.bot)
         } else {
             nameTwo
         },
@@ -258,7 +289,8 @@ fun TicTacToeScreen(
         onHome = onExit,
         bestOf = session.bestOf,
         round = if (gameOver) null else scoreOne + scoreTwo + 1,
-        onlineConnection = onlineConnection,
+        viewModel = viewModel,
+        onRetryOnline = { viewModel.setOnlineTurnMode(false); viewModel.startOnlineMatch(onlineRecord()) },
         onRefresh = { reset() },
         rematchEnabled = gameOver,
     ) {
@@ -281,6 +313,17 @@ fun TicTacToeScreen(
                                 isWinningCell && player == PlayerId.TWO -> colors.tealTint
                                 else -> Color.White
                             }
+                            val cellDescription = when (player) {
+                                PlayerId.ONE -> stringResource(
+                                    R.string.games_tic_tac_toe_cell_x, row + 1, col + 1,
+                                )
+                                PlayerId.TWO -> stringResource(
+                                    R.string.games_tic_tac_toe_cell_o, row + 1, col + 1,
+                                )
+                                null -> stringResource(
+                                    R.string.games_tic_tac_toe_cell_empty, row + 1, col + 1,
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -288,13 +331,7 @@ fun TicTacToeScreen(
                                     .background(cellBackground, DuoPlayShapes.avatarSquare)
                                     .border(1.dp, colors.line, DuoPlayShapes.avatarSquare)
                                     .clickable(enabled = !gameOver) { onCellTap(index) }
-                                    .semantics {
-                                        contentDescription = when (player) {
-                                            PlayerId.ONE -> "Cell row ${row + 1} column ${col + 1}, X"
-                                            PlayerId.TWO -> "Cell row ${row + 1} column ${col + 1}, O"
-                                            null -> "Cell row ${row + 1} column ${col + 1}, empty"
-                                        }
-                                    },
+                                    .semantics { contentDescription = cellDescription },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 when (player) {
@@ -340,7 +377,7 @@ fun TicTacToeScreen(
                     winner,
                     scoreOne,
                     scoreTwo,
-                    "Score: $nameOne $scoreOne - $scoreTwo $nameTwo. Best of ${session.bestOf}.",
+                    context.getString(R.string.games_tic_tac_toe_score_best_of, nameOne, scoreOne, scoreTwo, nameTwo, session.bestOf),
                 )
             }
         }

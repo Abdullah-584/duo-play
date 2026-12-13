@@ -47,7 +47,15 @@ class ResetPasswordViewModel @Inject constructor(
         }
         viewModelScope.launch {
             _state.update { it.copy(sending = true, error = null) }
-            val result = authRepository.resetPassword(current.email.trim())
+            // Same containment as AuthViewModel: a throw outside the
+            // Result contract clears the spinner and shows an error.
+            val result = try {
+                authRepository.resetPassword(current.email.trim())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
             result.onSuccess {
                 _state.update { it.copy(sending = false, sent = true) }
             }.onFailure { error ->

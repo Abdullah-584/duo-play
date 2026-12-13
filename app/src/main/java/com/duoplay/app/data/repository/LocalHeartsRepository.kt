@@ -3,11 +3,14 @@ package com.duoplay.app.data.repository
 import com.duoplay.app.domain.model.REASON_STREAK_30
 import com.duoplay.app.domain.model.REASON_STREAK_7
 
+import com.duoplay.app.core.util.DateUtils
 import com.duoplay.app.data.local.AppDatabase
+import com.duoplay.app.data.local.LocalDataEpoch
 import com.duoplay.app.data.local.PreferencesStore
 import com.duoplay.app.data.local.toDomain
 import com.duoplay.app.data.local.toEntity
 import com.duoplay.app.domain.engine.DareEngine
+import com.duoplay.app.domain.engine.EconomyServerRules
 import com.duoplay.app.domain.engine.HeartsEngine
 import com.duoplay.app.domain.engine.LevelCurve
 import com.duoplay.app.domain.engine.ThemeShop
@@ -19,8 +22,6 @@ import com.duoplay.app.domain.model.DareRequest
 import com.duoplay.app.domain.model.DareStatus
 import com.duoplay.app.domain.model.HeartTransaction
 import com.duoplay.app.domain.model.REASON_DAILY_ALL_TASKS_BONUS
-import com.duoplay.app.domain.model.REASON_DAILY_CHALLENGE
-import com.duoplay.app.domain.model.REASON_DAILY_TASK
 import com.duoplay.app.domain.model.REASON_DARE_REWARD
 import com.duoplay.app.domain.model.REASON_DARE_SEND
 import com.duoplay.app.domain.model.REASON_STREAK_RESTORE
@@ -63,8 +64,23 @@ class LocalHeartsRepository @Inject constructor(
     private val dares = mutableListOf<DareRequest>()
     private val restores = mutableListOf<StreakRestoreRecord>()
     private val loadedPairs = mutableSetOf<String>()
+    private var cacheEpoch: Long = LocalDataEpoch.generation
+
+    // Phase 3: see LocalMatchRepository.dropCacheIfEpochChanged.
+    private fun dropCacheIfEpochChanged() {
+        if (cacheEpoch != LocalDataEpoch.generation) {
+            transactions.clear()
+            treats.clear()
+            dares.clear()
+            restores.clear()
+            loadedProfiles.clear()
+            loadedPairs.clear()
+            cacheEpoch = LocalDataEpoch.generation
+        }
+    }
 
     private suspend fun ensureTransactionsLoaded(profileId: String) {
+        dropCacheIfEpochChanged()
         if (!loadedProfiles.add(profileId)) return
         runCatching {
             db.heartTransactionDao().byProfile(profileId).map { it.toDomain() }.forEach { tx ->
@@ -74,6 +90,7 @@ class LocalHeartsRepository @Inject constructor(
     }
 
     private suspend fun ensurePairLoaded(pairId: String) {
+        dropCacheIfEpochChanged()
         if (!loadedPairs.add(pairId)) return
         runCatching {
             db.treatDao().byPair(pairId).map { it.toDomain() }.forEach { treat ->
@@ -120,13 +137,17 @@ class LocalHeartsRepository @Inject constructor(
         runCatching { db.heartTransactionDao().insert(transaction.toEntity()) }
     }
 
-    override suspend fun balance(profileId: String): Int = prefs.getHeartsBalanceFor(profileId)
+    // Local reads always succeed (Phase 2 item 12).
+    override suspend fun balance(profileId: String): Result<Int> =
+        Result.success(prefs.getHeartsBalanceFor(profileId))
 
-    override suspend fun transactions(profileId: String, limit: Int): List<HeartTransaction> {
+    override suspend fun transactions(profileId: String, limit: Int): Result<List<HeartTransaction>> {
         ensureTransactionsLoaded(profileId)
-        return transactions.filter { it.profileId == profileId }
-            .sortedByDescending { it.createdAtEpochMs }
-            .take(limit)
+        return Result.success(
+            transactions.filter { it.profileId == profileId }
+                .sortedByDescending { it.createdAtEpochMs }
+                .take(limit),
+        )
     }
 
     override suspend fun award(
@@ -136,9 +157,39 @@ class LocalHeartsRepository @Inject constructor(
         reason: String,
         matchId: String?,
     ): Result<Int> {
+        if (amount <= 0) {
+            return Result.failure(IllegalArgumentException("Award amount must be positive: $amount"))
+        }
+        // Idempotency, mirroring the server functions (Phase 3,
+        // programme v2): a match award pays a profile at most once
+        // per match id, and a streak milestone at most once per UTC
+        // day. Without this a retried recordMatch (or a second
+        // recordPlayedToday on milestone day) credited hearts and
+        // milestone XP again offline, where no server backstop
+        // exists. The ledger is loaded first so the check survives
+        // process death.
+        ensureTransactionsLoaded(profileId)
+        val today = DateUtils.todayString()
+        val effectiveReason = if (reason == REASON_STREAK_7 || reason == REASON_STREAK_30) {
+            "$reason:$today"
+        } else {
+            reason
+        }
+        val duplicate = transactions.any { tx ->
+            tx.profileId == profileId && when {
+                matchId != null -> tx.matchId == matchId
+                effectiveReason != reason ->
+                    tx.reason == effectiveReason ||
+                        (tx.reason == reason &&
+                            java.time.Instant.ofEpochMilli(tx.createdAtEpochMs)
+                                .atZone(java.time.ZoneOffset.UTC).toLocalDate().toString() == today)
+                else -> false
+            }
+        }
+        if (duplicate) return Result.success(prefs.getHeartsBalanceFor(profileId))
         val newBalance = HeartsEngine.applyEarn(prefs.getHeartsBalanceFor(profileId), amount)
         prefs.setHeartsBalanceFor(profileId, newBalance)
-        recordTransaction(newTransaction(profileId, pairId, amount, reason, matchId))
+        recordTransaction(newTransaction(profileId, pairId, amount, effectiveReason, matchId))
         // v1.19: milestone XP is banked by award_milestone server-side;
         // mirror it offline (7-day 50 XP, 30-day 100 XP). Match XP goes
         // through awardMatchXp, not here.
@@ -154,6 +205,9 @@ class LocalHeartsRepository @Inject constructor(
     }
 
     override suspend fun spend(profileId: String, pairId: String, amount: Int, reason: String): Result<Int> {
+        if (amount <= 0) {
+            return Result.failure(IllegalArgumentException("Spend amount must be positive: $amount"))
+        }
         val result = HeartsEngine.applySpend(prefs.getHeartsBalanceFor(profileId), amount)
         if (result.isFailure) return result
         val newBalance = result.getOrThrow()
@@ -163,14 +217,29 @@ class LocalHeartsRepository @Inject constructor(
     }
 
     override suspend fun claimDaily(profileId: String, pairId: String, date: String, kind: String): Result<Int> {
-        val claimKey = "$date:$kind"
+        // Same claim window and real-task-id rule as the server
+        // path (Phase 3, programme v2): any non-challenge kind used
+        // to pay the task amount, and any date/id pair was a fresh
+        // claim key, so invented task ids farmed hearts offline.
+        if (!EconomyServerRules.isClaimableDailyDate(date, DateUtils.todayString()) ||
+            !EconomyServerRules.isValidDailyKindForDate(kind, date)
+        ) {
+            return Result.failure(IllegalArgumentException("That daily reward is not claimable: $kind on $date"))
+        }
+        // Per profile, like the server ledger; the pre-Phase-3 key
+        // had no profile, so it is still honoured to stop a claim
+        // made before the update paying again after it.
+        val claimKey = "$profileId:$date:$kind"
         val claimed = prefs.getClaimedDaily()
-        if (claimKey in claimed) {
+        if (claimKey in claimed || "$date:$kind" in claimed) {
             return Result.failure(IllegalStateException("Daily reward already claimed: $kind on $date"))
         }
-        val isChallenge = kind == "challenge"
-        val amount = if (isChallenge) HeartsEngine.DAILY_CHALLENGE else HeartsEngine.DAILY_TASK
-        val reason = if (isChallenge) REASON_DAILY_CHALLENGE else REASON_DAILY_TASK
+        val amount = EconomyServerRules.dailyAmount(kind)
+            ?: return Result.failure(IllegalArgumentException("Invalid daily kind: $kind"))
+        // Server-shaped reason ("daily_task:<id>:<date>") so the
+        // Challenges/Stats ledger derivations see one shape.
+        val reason = EconomyServerRules.dailyReason(kind, date)
+            ?: return Result.failure(IllegalArgumentException("Invalid daily kind: $kind"))
         val awarded = award(profileId, pairId, amount, reason)
         if (awarded.isFailure) return awarded
         prefs.setClaimedDaily(claimed + claimKey)
@@ -181,21 +250,31 @@ class LocalHeartsRepository @Inject constructor(
      * Per-match XP offline (v1.19, Fix 2). Offline XP is device-level
      * (PreferencesStore keeps one XP total, not one per profile), so
      * the banked value is the device user's XP. Idempotent per match
-     * id for the process lifetime, mirroring the server's
-     * one-award-per-match rule; a second call pays 0. (Restarting the
-     * app clears the in-memory set, so a rematch after a restart could
-     * re-bank the same match id offline — online the server is the
-     * backstop and never pays twice.)
+     * id, persisted in preferences, mirroring the server's
+     * one-award-per-match rule; a second call pays 0, including
+     * after a restart.
      */
     private val awardedMatchXp = mutableSetOf<String>()
 
     override suspend fun awardMatchXp(profileId: String, pairId: String, matchId: String, xp: Int): Result<HeartsRepository.XpAward> {
-        if (!awardedMatchXp.add(matchId)) {
+        if (!EconomyServerRules.isValidMatchXp(xp)) {
+            return Result.failure(IllegalArgumentException("Invalid match XP: $xp"))
+        }
+        // Persisted claim key (Phase 3, programme v2): the in-memory
+        // set alone forgot every award on process death, so the same
+        // match could bank XP again after a restart. The claimed
+        // set in preferences survives, mirroring the server's
+        // one-award-per-match ledger.
+        val claimKey = "matchxp:$matchId"
+        val claimed = prefs.getClaimedDaily()
+        if (matchId in awardedMatchXp || claimKey in claimed) {
             val total = prefs.getXp()
             return Result.success(HeartsRepository.XpAward(0, total, LevelCurve.levelForXp(total)))
         }
+        awardedMatchXp.add(matchId)
         val total = prefs.getXp() + xp
         prefs.setXp(total)
+        prefs.setClaimedDaily(claimed + claimKey)
         return Result.success(HeartsRepository.XpAward(xp, total, LevelCurve.levelForXp(total)))
     }
 
@@ -207,13 +286,19 @@ class LocalHeartsRepository @Inject constructor(
      * somehow ran first.
      */
     override suspend fun claimDailyWithXp(profileId: String, pairId: String, date: String, kind: String, xp: Int): Result<HeartsRepository.DailyClaimResult> {
+        // Validate XP before banking hearts (the server overload
+        // validates before any write, so hearts never land without
+        // their XP); any amount used to bank offline.
+        if (!EconomyServerRules.isValidDailyXp(kind, xp)) {
+            return Result.failure(IllegalArgumentException("Invalid daily XP: $xp for kind $kind"))
+        }
         val hearts = claimDaily(profileId, pairId, date, kind)
         if (hearts.isFailure) {
             return Result.failure(hearts.exceptionOrNull() ?: IllegalStateException("Could not claim the daily reward."))
         }
-        val xpKey = "$date:$kind:xp"
+        val xpKey = "$profileId:$date:$kind:xp"
         val claimed = prefs.getClaimedDaily()
-        val (gained, total) = if (xpKey in claimed) {
+        val (gained, total) = if (xpKey in claimed || "$date:$kind:xp" in claimed) {
             0 to prefs.getXp()
         } else {
             val newTotal = prefs.getXp() + xp
@@ -242,12 +327,17 @@ class LocalHeartsRepository @Inject constructor(
      * online.
      */
     override suspend fun claimAllTasksBonus(profileId: String, pairId: String, date: String): Result<AllTasksBonusResult> {
-        val claimKey = "$date:all_tasks_bonus"
+        if (!EconomyServerRules.isClaimableDailyDate(date, DateUtils.todayString())) {
+            return Result.failure(IllegalArgumentException("That daily bonus is no longer claimable."))
+        }
+        // Once per day per pair, like the server; the legacy key had
+        // no pair and is still honoured.
+        val claimKey = "$pairId:$date:all_tasks_bonus"
         val claimed = prefs.getClaimedDaily()
-        if (claimKey in claimed) {
+        if (claimKey in claimed || "$date:all_tasks_bonus" in claimed) {
             return Result.failure(IllegalStateException("All-tasks bonus already claimed on $date"))
         }
-        val awarded = award(profileId, pairId, ALL_TASKS_BONUS_HEARTS, REASON_DAILY_ALL_TASKS_BONUS)
+        val awarded = award(profileId, pairId, ALL_TASKS_BONUS_HEARTS, "$REASON_DAILY_ALL_TASKS_BONUS:$date")
         if (awarded.isFailure) {
             return Result.failure(awarded.exceptionOrNull() ?: IllegalStateException("Could not claim the bonus."))
         }
@@ -257,7 +347,8 @@ class LocalHeartsRepository @Inject constructor(
         return Result.success(AllTasksBonusResult(heartsBalance = awarded.getOrThrow(), xp = newXp))
     }
 
-    override suspend fun ownedThemes(profileId: String): Set<String> = prefs.getOwnedThemes()
+    override suspend fun ownedThemes(profileId: String): Result<Set<String>> =
+        Result.success(prefs.getOwnedThemes())
 
     override suspend fun equippedTheme(profileId: String): String = prefs.getEquippedThemeId()
 
@@ -295,10 +386,12 @@ class LocalHeartsRepository @Inject constructor(
         return Result.success(Unit)
     }
 
-    override suspend fun treats(pairId: String): List<TreatRequest> {
+    override suspend fun treats(pairId: String): Result<List<TreatRequest>> {
         ensurePairLoaded(pairId)
-        return treats.filter { it.pairId == pairId }
-            .sortedByDescending { it.createdAtEpochMs }
+        return Result.success(
+            treats.filter { it.pairId == pairId }
+                .sortedByDescending { it.createdAtEpochMs },
+        )
     }
 
     override suspend fun updateTreatStatus(id: String, status: TreatStatus): Result<Unit> {
@@ -324,10 +417,12 @@ class LocalHeartsRepository @Inject constructor(
         return Result.success(Unit)
     }
 
-    override suspend fun dares(pairId: String): List<DareRequest> {
+    override suspend fun dares(pairId: String): Result<List<DareRequest>> {
         ensurePairLoaded(pairId)
-        return dares.filter { it.pairId == pairId }
-            .sortedByDescending { it.createdAtEpochMs }
+        return Result.success(
+            dares.filter { it.pairId == pairId }
+                .sortedByDescending { it.createdAtEpochMs },
+        )
     }
 
     override suspend fun updateDareStatus(id: String, status: DareStatus): Result<Unit> {
@@ -345,14 +440,16 @@ class LocalHeartsRepository @Inject constructor(
         return Result.success(Unit)
     }
 
-    override suspend fun restoresThisMonth(pairId: String, monthKey: String): List<StreakRestoreRecord> {
+    override suspend fun restoresThisMonth(pairId: String, monthKey: String): Result<List<StreakRestoreRecord>> {
         runCatching {
             db.streakRestoreDao().byPairAndMonth(pairId, monthKey).map { it.toDomain() }.forEach { record ->
                 if (restores.none { it.id == record.id }) restores.add(record)
             }
         }
-        return restores.filter { it.pairId == pairId && it.monthKey == monthKey }
-            .sortedByDescending { it.createdAtEpochMs }
+        return Result.success(
+            restores.filter { it.pairId == pairId && it.monthKey == monthKey }
+                .sortedByDescending { it.createdAtEpochMs },
+        )
     }
 
     /**

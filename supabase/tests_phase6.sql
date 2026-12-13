@@ -8,11 +8,43 @@
 --   4. supabase/migration_phase4.sql
 --   5. supabase/migration_phase5.sql
 --   6. supabase/migration_phase6.sql
+--   ... through supabase/migration_phase8.sql
 -- Do NOT run it before step 6: the Phase 6 functions, the
 -- xp_transactions table and the level curve are what these tests
--- exercise. It also re-checks that the Phase 3 3-argument claim_daily
--- still behaves identically (T16) after the 4-argument overload was
--- added — if any Phase 3 daily assertion regressed, this file fails.
+-- exercise.
+--
+-- PHASE 8 CONTRACT (updated 2026-12-13): migration_phase8 revoked
+-- authenticated EXECUTE on the 3-argument claim_daily (only the
+-- 4-argument overload is client-callable), requires p_kind to be
+-- 'challenge' or exactly 'task:daily-<p_date>-task-[123]' with p_date
+-- today or yesterday, requires p_xp to equal the server-derived
+-- FNV-1a-32 amount (challenge 50+10*(h%11) over
+-- 'duoplay:daily-xp:challenge:<date>', task N 50+10*(h%6) over
+-- 'duoplay:daily-xp:task:<N>:<date>'), and counts only the three real
+-- task ledger reasons toward claim_all_tasks_bonus. Every successful
+-- claim below therefore sends the derived amount computed in-test by
+-- pg_temp.duoplay_test_derived_xp (mirroring migration_phase8
+-- section 3b), and expected XP totals/levels are recomputed from
+-- that derived value instead of hardcoded. Changes, intent kept:
+--   * Before T11, A's profile xp is re-staged (test data only, as
+--     postgres) from 170 to 200, so the derived challenge amount
+--     (50-150) always crosses the level-3 threshold (250) in T11,
+--     as the old fixed 120 did.
+--   * T13's invalid-amount cases are now wrong-derived-amount
+--     (invalid_xp) and invented/out-of-range task kinds
+--     (invalid_kind).
+--   * T16 pins the 3-argument revocation: B's 3-argument claim is
+--     permission denied and banks nothing (B stays 200 hearts).
+--   * T17 keeps its exact-boundary assertion by re-staging A's
+--     profile xp (test data only, as postgres) to 450 minus today's
+--     derived task-2 amount before the claim, so the claim still
+--     lands on exactly 450 XP = level 4.
+--   * Bonus suite: task claims are 4-argument derived-XP claims of
+--     the real daily task ids, so they bank XP as well as hearts;
+--     B3 re-stages A's xp to 60 (level 1) after the third task claim
+--     so the bonus itself still proves the +50 XP level-2 crossing
+--     (60 + 50 = 110) exactly as before. B5/B7 expectations are
+--     recomputed from the derived task amounts.
 --
 -- How it works: the script creates its OWN test data (two users A
 -- and B who are paired, C who is an outsider), then switches between
@@ -26,26 +58,34 @@
 -- data. The bonus suite (B1-B8) runs after the T teardown and has
 -- its own setup; it reuses the same test UUIDs sequentially.
 --
--- Expected XP (starting A xp=90 level 1, B xp=0 level 1; hearts A=500, B=200):
+-- Expected XP (starting A xp=90 level 1, B xp=0 level 1; hearts A=500, B=200;
+-- C = today's derived challenge XP, K1/K2 = today's derived task-1/2 XP):
 --   T6  match award M1: A wins (+40) -> A 130 L2; B loses (+10) -> B 10 L1
 --   T7  repeat M1 pays 0 -> A 130 L2, B 10 L1
 --   T8  draw M2: +20 each -> A 150 L2, B 30 L1
 --   T9  bot win M3: A +20 -> A 170 L2; B unchanged (30 L1)
---   T11 daily challenge (xp 120): A hearts 515, xp 290 L3
---   T14 daily task task-1 (xp 50): A hearts 520, xp 340 L3
---   T15 milestone 7-day: A hearts 545, xp 390 L3
---   T16 3-arg claim_daily (B, challenge): B hearts 215, xp unchanged (30 L1)
---   T17 daily task task-2 (xp 60): A hearts 550, xp 450 L4 (exact boundary)
+--   T11 daily challenge (derived C, xp re-staged to 200 first):
+--       A hearts 515, xp 200+C L3
+--   T14 daily task 1 (derived K1): A hearts 520, xp 200+C+K1
+--   T15 milestone 7-day: A hearts 545, xp 250+C+K1
+--   T16 3-arg claim_daily (B, challenge): permission denied, B unchanged
+--       (200 hearts, xp 30 L1)
+--   T17 daily task 2 (derived K2, xp re-staged to 450-K2 first):
+--       A hearts 550, xp 450 L4 (exact boundary)
 --
 -- Bonus suite B1-B8 (Fix 3, merged from
 -- tests_phase6_bonus_fragment.sql; same test UUIDs as the T suite
 -- above, reused sequentially — the T teardown runs first, so the B
 -- setup starts clean):
---   B2  A claims 2 tasks (+5 each)                 -> A 110
---   B3  A claims 3rd task (+5) + bonus (+30/+50)   -> A 145, xp 110, level 2
---   B5  B claims 3 tasks (+5 each)                 -> B 115 (bonus refused: pair already paid)
---   B7  A claims 3 tasks for yesterday (+5 each)
---       + yesterday's bonus (+30/+50)              -> A 190, xp 160, level 2
+--   (K1..K3 = today's derived task XP, Y1..Y3 = yesterday's; task
+--   claims bank their derived XP too, B3 re-stages A xp to 60 first)
+--   B2  A claims tasks 1-2 (+5 hearts each)        -> A 110, xp 60+K1+K2
+--   B3  A claims task 3 (+5), xp re-staged to 60,
+--       + bonus (+30/+50)                          -> A 145, xp 110, level 2
+--   B5  B claims tasks 1-3 (+5 each)               -> B 115, xp K1+K2+K3
+--       (bonus refused: pair already paid)
+--   B7  A claims tasks 1-3 for yesterday (+5 each)
+--       + yesterday's bonus (+30/+50)              -> A 190, xp 160+Y1+Y2+Y3
 --   C stays at 0 hearts / 0 xp throughout.
 --
 -- HARNESS RULE (from tests_phase3, 2026-12-11): the Supabase SQL
@@ -127,6 +167,42 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- Test helper: the Phase 8 derived daily XP amount, implemented here
+-- independently (same FNV-1a-32 spec as migration_phase8 section 3b /
+-- EconomyServerRules.derivedDailyXpAmount) so the claim tests can
+-- send the exact amount for whatever today/yesterday happens to be,
+-- and recompute expected totals/levels from it. pg_temp only: no
+-- public function is added.
+-- ---------------------------------------------------------------------------
+create or replace function pg_temp.duoplay_test_derived_xp(p_kind text, p_date text)
+returns int
+language plpgsql
+as $$
+declare
+    v_seed text;
+    v_bytes bytea;
+    v_hash bigint := 2166136261;
+    v_i int;
+begin
+    if p_kind = 'challenge' then
+        v_seed := 'duoplay:daily-xp:challenge:' || p_date;
+    else
+        v_seed := 'duoplay:daily-xp:task:'
+            || substring(p_kind from length(p_kind)) || ':' || p_date;
+    end if;
+    v_bytes := convert_to(v_seed, 'UTF8');
+    for v_i in 0 .. length(v_bytes) - 1 loop
+        v_hash := ((v_hash # get_byte(v_bytes, v_i)::bigint) * 16777619)
+            & 4294967295;
+    end loop;
+    return case when p_kind = 'challenge'
+        then 50 + 10 * (v_hash % 11)::int
+        else 50 + 10 * (v_hash % 6)::int
+    end;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- T1: the level curve — thresholds and boundaries, direct function calls.
 -- ---------------------------------------------------------------------------
 do $$
@@ -198,10 +274,16 @@ declare
     v_failed boolean := false;
     v_today text := to_char(current_date, 'YYYY-MM-DD');
 begin
+    -- Derived amount, so the rejection proves not_pair_member
+    -- (membership is checked before the XP derivation).
     begin
-        perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'challenge', v_today, 100);
+        perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'challenge', v_today,
+            pg_temp.duoplay_test_derived_xp('challenge', v_today));
     exception when others then
         v_failed := true;
+        if sqlerrm not like '%not_pair_member%' then
+            raise exception 'FAIL T3: outsider claim_daily(4-arg) rejected with the wrong error: %', sqlerrm;
+        end if;
     end;
     if not v_failed then
         raise exception 'FAIL T3: outsider claim_daily(4-arg) succeeded';
@@ -420,9 +502,19 @@ reset role;
 select set_config('request.jwt.claims', null, true);
 
 -- ---------------------------------------------------------------------------
--- T11: daily challenge via the 4-argument claim_daily (xp 120):
--- hearts +15 AND xp +120 atomically; A crosses L3 (170+120=290).
+-- T11: daily challenge via the 4-argument claim_daily at today's
+-- derived XP amount: hearts +15 AND xp +derived atomically; A
+-- crosses L3. A's xp is first re-staged 170 -> 200 (test data only,
+-- as postgres) so the derived amount (50-150) always crosses the
+-- 250 threshold, as the old fixed 120 did from 170.
 -- ---------------------------------------------------------------------------
+do $$
+begin
+    perform set_config('duoplay.internal_write', 'on', true);
+    update public.profiles set xp = 200, level = 2
+    where id = '10101010-1010-1010-1010-101010101010';
+end $$;
+
 select set_config('duoplay.internal_write', 'off', true);
 set role authenticated;
 select set_config('request.jwt.claims', '{"sub":"10101010-1010-1010-1010-101010101010","role":"authenticated"}', true);
@@ -436,17 +528,20 @@ declare
     v_xp int;
     v_lvl int;
     v_bal int;
+    v_derived int := pg_temp.duoplay_test_derived_xp('challenge', to_char(current_date, 'YYYY-MM-DD'));
+    v_expected int;
 begin
+    v_expected := 200 + v_derived;
     select hearts_balance, xp_gained, total_xp, level into v_hearts, v_gained, v_total, v_level
-    from public.claim_daily('40404040-4040-4040-4040-404040404040', 'challenge', v_today, 120);
-    if v_hearts <> 515 or v_gained <> 120 or v_total <> 290 or v_level <> 3 then
-        raise exception 'FAIL T11: claim returned hearts=%, gained=%, total=%, level=% (expected 515, 120, 290, 3)', v_hearts, v_gained, v_total, v_level;
+    from public.claim_daily('40404040-4040-4040-4040-404040404040', 'challenge', v_today, v_derived);
+    if v_hearts <> 515 or v_gained <> v_derived or v_total <> v_expected or v_level <> 3 then
+        raise exception 'FAIL T11: claim returned hearts=%, gained=%, total=%, level=% (expected 515, %, %, 3)', v_hearts, v_gained, v_total, v_level, v_derived, v_expected;
     end if;
     select xp, level, hearts_balance into v_xp, v_lvl, v_bal from public.profiles where id = '10101010-1010-1010-1010-101010101010';
-    if v_xp <> 290 or v_lvl <> 3 or v_bal <> 515 then
-        raise exception 'FAIL T11: A profile xp=%, level=%, hearts=% (expected 290, 3, 515)', v_xp, v_lvl, v_bal;
+    if v_xp <> v_expected or v_lvl <> 3 or v_bal <> 515 then
+        raise exception 'FAIL T11: A profile xp=%, level=%, hearts=% (expected %, 3, 515)', v_xp, v_lvl, v_bal, v_expected;
     end if;
-    raise notice 'PASS T11: challenge claim banks 15 hearts + 120 XP atomically (A 290, L3)';
+    raise notice 'PASS T11: challenge claim banks 15 hearts + % derived XP atomically (A %, L3)', v_derived, v_expected;
 end $$;
 reset role;
 select set_config('request.jwt.claims', null, true);
@@ -464,18 +559,25 @@ declare
     v_today text := to_char(current_date, 'YYYY-MM-DD');
     v_xp int;
     v_bal int;
+    v_expected int := 200 + pg_temp.duoplay_test_derived_xp('challenge', to_char(current_date, 'YYYY-MM-DD'));
 begin
+    -- Repeat at the correct derived amount, so the rejection is
+    -- already_claimed, not invalid_xp.
     begin
-        perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'challenge', v_today, 120);
+        perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'challenge', v_today,
+            pg_temp.duoplay_test_derived_xp('challenge', v_today));
     exception when others then
         v_failed := true;
+        if sqlerrm not like '%already_claimed%' then
+            raise exception 'FAIL T12: repeat challenge claim rejected with the wrong error: %', sqlerrm;
+        end if;
     end;
     if not v_failed then
         raise exception 'FAIL T12: repeat challenge claim succeeded';
     end if;
     select xp, hearts_balance into v_xp, v_bal from public.profiles where id = '10101010-1010-1010-1010-101010101010';
-    if v_xp <> 290 or v_bal <> 515 then
-        raise exception 'FAIL T12: A xp=% hearts=% after repeat claim (expected 290, 515)', v_xp, v_bal;
+    if v_xp <> v_expected or v_bal <> 515 then
+        raise exception 'FAIL T12: A xp=% hearts=% after repeat claim (expected %, 515)', v_xp, v_bal, v_expected;
     end if;
     raise notice 'PASS T12: repeat challenge claim rejected, nothing banked twice';
 end $$;
@@ -483,7 +585,8 @@ reset role;
 select set_config('request.jwt.claims', null, true);
 
 -- ---------------------------------------------------------------------------
--- T13: invalid XP amounts are rejected with no state change.
+-- T13: wrong XP amounts (anything but the derived amount) and
+-- invalid kinds are rejected with no state change.
 -- ---------------------------------------------------------------------------
 select set_config('duoplay.internal_write', 'off', true);
 set role authenticated;
@@ -492,54 +595,107 @@ do $$
 declare
     v_failed boolean := false;
     v_today text := to_char(current_date, 'YYYY-MM-DD');
+    v_task1 text := 'task:daily-' || to_char(current_date, 'YYYY-MM-DD') || '-task-1';
     v_xp int;
     v_bal int;
+    v_expected int := 200 + pg_temp.duoplay_test_derived_xp('challenge', to_char(current_date, 'YYYY-MM-DD'));
+    v_wrong int;
 begin
-    -- Challenge XP must be 50-150 in steps of 10.
+    -- A non-step amount can never be the derived amount. (The
+    -- amount check runs before already_claimed, so reusing the
+    -- claimed challenge still proves invalid_xp.)
     begin
         perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'challenge', v_today, 55);
-    exception when others then v_failed := true; end;
+    exception when others then
+        v_failed := true;
+        if sqlerrm not like '%invalid_xp%' then
+            raise exception 'FAIL T13: challenge xp 55 rejected with the wrong error: %', sqlerrm;
+        end if;
+    end;
     if not v_failed then raise exception 'FAIL T13: challenge xp 55 accepted'; end if;
 
+    -- An in-range, on-step amount that is not today's derived
+    -- amount is rejected too — the ceiling can no longer be claimed
+    -- at will.
+    v_wrong := case when pg_temp.duoplay_test_derived_xp('challenge', v_today) >= 100
+        then pg_temp.duoplay_test_derived_xp('challenge', v_today) - 10
+        else pg_temp.duoplay_test_derived_xp('challenge', v_today) + 10 end;
     v_failed := false;
     begin
-        perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'challenge', v_today, 160);
-    exception when others then v_failed := true; end;
-    if not v_failed then raise exception 'FAIL T13: challenge xp 160 accepted'; end if;
+        perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'challenge', v_today, v_wrong);
+    exception when others then
+        v_failed := true;
+        if sqlerrm not like '%invalid_xp%' then
+            raise exception 'FAIL T13: challenge xp % rejected with the wrong error: %', v_wrong, sqlerrm;
+        end if;
+    end;
+    if not v_failed then raise exception 'FAIL T13: challenge xp % (wrong derived amount) accepted', v_wrong; end if;
 
-    -- Task XP must be 50-100 in steps of 10 (use a fresh task id so
-    -- the rejection is about the amount, not already_claimed).
+    -- Wrong amount on a fresh real task (so the rejection is about
+    -- the amount, not already_claimed).
+    v_wrong := case when pg_temp.duoplay_test_derived_xp(v_task1, v_today) >= 100
+        then pg_temp.duoplay_test_derived_xp(v_task1, v_today) - 10
+        else pg_temp.duoplay_test_derived_xp(v_task1, v_today) + 10 end;
+    v_failed := false;
+    begin
+        perform public.claim_daily('40404040-4040-4040-4040-404040404040', v_task1, v_today, v_wrong);
+    exception when others then
+        v_failed := true;
+        if sqlerrm not like '%invalid_xp%' then
+            raise exception 'FAIL T13: task xp % rejected with the wrong error: %', v_wrong, sqlerrm;
+        end if;
+    end;
+    if not v_failed then raise exception 'FAIL T13: task xp % (wrong derived amount) accepted', v_wrong; end if;
+
+    -- Invented task ids and out-of-range task numbers are
+    -- invalid_kind, however plausible the amount.
     v_failed := false;
     begin
         perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:task-9', v_today, 110);
-    exception when others then v_failed := true; end;
-    if not v_failed then raise exception 'FAIL T13: task xp 110 accepted'; end if;
+    exception when others then
+        v_failed := true;
+        if sqlerrm not like '%invalid_kind%' then
+            raise exception 'FAIL T13: invented task kind rejected with the wrong error: %', sqlerrm;
+        end if;
+    end;
+    if not v_failed then raise exception 'FAIL T13: invented kind task:task-9 accepted'; end if;
 
     v_failed := false;
     begin
-        perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:task-9', v_today, 45);
-    exception when others then v_failed := true; end;
-    if not v_failed then raise exception 'FAIL T13: task xp 45 accepted'; end if;
+        perform public.claim_daily('40404040-4040-4040-4040-404040404040',
+            'task:daily-' || v_today || '-task-9', v_today, 50);
+    exception when others then
+        v_failed := true;
+        if sqlerrm not like '%invalid_kind%' then
+            raise exception 'FAIL T13: task-9 kind rejected with the wrong error: %', sqlerrm;
+        end if;
+    end;
+    if not v_failed then raise exception 'FAIL T13: out-of-range task-9 kind accepted'; end if;
 
     -- Unknown kind is rejected too.
     v_failed := false;
     begin
         perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'bogus', v_today, 100);
-    exception when others then v_failed := true; end;
+    exception when others then
+        v_failed := true;
+        if sqlerrm not like '%invalid_kind%' then
+            raise exception 'FAIL T13: bogus kind rejected with the wrong error: %', sqlerrm;
+        end if;
+    end;
     if not v_failed then raise exception 'FAIL T13: bogus kind accepted'; end if;
 
     select xp, hearts_balance into v_xp, v_bal from public.profiles where id = '10101010-1010-1010-1010-101010101010';
-    if v_xp <> 290 or v_bal <> 515 then
-        raise exception 'FAIL T13: A xp=% hearts=% after invalid claims (expected 290, 515)', v_xp, v_bal;
+    if v_xp <> v_expected or v_bal <> 515 then
+        raise exception 'FAIL T13: A xp=% hearts=% after invalid claims (expected %, 515)', v_xp, v_bal, v_expected;
     end if;
-    raise notice 'PASS T13: invalid XP amounts and kinds rejected, nothing banked';
+    raise notice 'PASS T13: wrong XP amounts (invalid_xp) and invalid kinds rejected, nothing banked';
 end $$;
 reset role;
 select set_config('request.jwt.claims', null, true);
 
 -- ---------------------------------------------------------------------------
--- T14: daily task via the 4-argument claim_daily (xp 50):
--- hearts +5 AND xp +50; A 340, still L3.
+-- T14: daily task 1 via the 4-argument claim_daily at today's
+-- derived XP amount: hearts +5 AND xp +derived atomically.
 -- ---------------------------------------------------------------------------
 select set_config('duoplay.internal_write', 'off', true);
 set role authenticated;
@@ -551,27 +707,34 @@ declare
     v_total int;
     v_level int;
     v_today text := to_char(current_date, 'YYYY-MM-DD');
+    v_task1 text := 'task:daily-' || to_char(current_date, 'YYYY-MM-DD') || '-task-1';
     v_xp int;
     v_lvl int;
     v_bal int;
+    v_derived int;
+    v_expected int;
+    v_expected_level int;
 begin
+    v_derived := pg_temp.duoplay_test_derived_xp(v_task1, v_today);
+    v_expected := 200 + pg_temp.duoplay_test_derived_xp('challenge', v_today) + v_derived;
+    v_expected_level := public.level_for_xp(v_expected);
     select hearts_balance, xp_gained, total_xp, level into v_hearts, v_gained, v_total, v_level
-    from public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:task-1', v_today, 50);
-    if v_hearts <> 520 or v_gained <> 50 or v_total <> 340 or v_level <> 3 then
-        raise exception 'FAIL T14: task claim returned hearts=%, gained=%, total=%, level=% (expected 520, 50, 340, 3)', v_hearts, v_gained, v_total, v_level;
+    from public.claim_daily('40404040-4040-4040-4040-404040404040', v_task1, v_today, v_derived);
+    if v_hearts <> 520 or v_gained <> v_derived or v_total <> v_expected or v_level <> v_expected_level then
+        raise exception 'FAIL T14: task claim returned hearts=%, gained=%, total=%, level=% (expected 520, %, %, %)', v_hearts, v_gained, v_total, v_level, v_derived, v_expected, v_expected_level;
     end if;
     select xp, level, hearts_balance into v_xp, v_lvl, v_bal from public.profiles where id = '10101010-1010-1010-1010-101010101010';
-    if v_xp <> 340 or v_lvl <> 3 or v_bal <> 520 then
-        raise exception 'FAIL T14: A profile xp=%, level=%, hearts=% (expected 340, 3, 520)', v_xp, v_lvl, v_bal;
+    if v_xp <> v_expected or v_lvl <> v_expected_level or v_bal <> 520 then
+        raise exception 'FAIL T14: A profile xp=%, level=%, hearts=% (expected %, %, 520)', v_xp, v_lvl, v_bal, v_expected, v_expected_level;
     end if;
-    raise notice 'PASS T14: task claim banks 5 hearts + 50 XP atomically (A 340, L3)';
+    raise notice 'PASS T14: task 1 claim banks 5 hearts + % derived XP atomically (A %, L%)', v_derived, v_expected, v_expected_level;
 end $$;
 reset role;
 select set_config('request.jwt.claims', null, true);
 
 -- ---------------------------------------------------------------------------
--- T15: milestone 7-day banks hearts +25 AND XP +50 (A 390, L3);
--- a repeat the same day is already_claimed.
+-- T15: milestone 7-day banks hearts +25 AND XP +50; a repeat the
+-- same day is already_claimed (once per streak since Phase 8).
 -- ---------------------------------------------------------------------------
 select set_config('duoplay.internal_write', 'off', true);
 set role authenticated;
@@ -582,64 +745,99 @@ declare
     v_xp int;
     v_lvl int;
     v_failed boolean := false;
+    v_today text := to_char(current_date, 'YYYY-MM-DD');
+    v_expected int;
+    v_expected_level int;
 begin
+    v_expected := 250 + pg_temp.duoplay_test_derived_xp('challenge', v_today)
+        + pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-1', v_today);
+    v_expected_level := public.level_for_xp(v_expected);
     v_bal := public.award_milestone('40404040-4040-4040-4040-404040404040', 7);
     if v_bal <> 545 then
         raise exception 'FAIL T15: milestone returned hearts=% (expected 545)', v_bal;
     end if;
     select xp, level, hearts_balance into v_xp, v_lvl, v_bal from public.profiles where id = '10101010-1010-1010-1010-101010101010';
-    if v_xp <> 390 or v_lvl <> 3 or v_bal <> 545 then
-        raise exception 'FAIL T15: A profile xp=%, level=%, hearts=% (expected 390, 3, 545)', v_xp, v_lvl, v_bal;
+    if v_xp <> v_expected or v_lvl <> v_expected_level or v_bal <> 545 then
+        raise exception 'FAIL T15: A profile xp=%, level=%, hearts=% (expected %, %, 545)', v_xp, v_lvl, v_bal, v_expected, v_expected_level;
     end if;
 
     begin
         perform public.award_milestone('40404040-4040-4040-4040-404040404040', 7);
     exception when others then
         v_failed := true;
+        if sqlerrm not like '%already_claimed%' then
+            raise exception 'FAIL T15: repeat milestone rejected with the wrong error: %', sqlerrm;
+        end if;
     end;
     if not v_failed then
         raise exception 'FAIL T15: repeat milestone succeeded';
     end if;
     select xp, hearts_balance into v_xp, v_bal from public.profiles where id = '10101010-1010-1010-1010-101010101010';
-    if v_xp <> 390 or v_bal <> 545 then
-        raise exception 'FAIL T15: A xp=% hearts=% after repeat milestone (expected 390, 545)', v_xp, v_bal;
+    if v_xp <> v_expected or v_bal <> 545 then
+        raise exception 'FAIL T15: A xp=% hearts=% after repeat milestone (expected %, 545)', v_xp, v_bal, v_expected;
     end if;
-    raise notice 'PASS T15: 7-day milestone banks 25 hearts + 50 XP (A 390, L3); repeat rejected';
+    raise notice 'PASS T15: 7-day milestone banks 25 hearts + 50 XP (A %, L%); repeat rejected', v_expected, v_expected_level;
 end $$;
 reset role;
 select set_config('request.jwt.claims', null, true);
 
 -- ---------------------------------------------------------------------------
--- T16: REGRESSION — the Phase 3 3-argument claim_daily is unchanged:
--- B claims the challenge the old way and gets 15 hearts, no XP.
+-- T16: PHASE 8 REVOCATION — the Phase 3 3-argument claim_daily is
+-- internal-only: B claiming the challenge the old way is permission
+-- denied (authenticated EXECUTE revoked) and banks nothing, so B
+-- stays at 200 hearts / 30 xp. Daily hearts can no longer be banked
+-- while skipping the XP derivation; the 4-argument overload (T11,
+-- T14, T17) is the only client entry point.
 -- ---------------------------------------------------------------------------
 select set_config('duoplay.internal_write', 'off', true);
 set role authenticated;
 select set_config('request.jwt.claims', '{"sub":"20202020-2020-2020-2020-202020202020","role":"authenticated"}', true);
 do $$
 declare
+    v_failed boolean := false;
     v_bal int;
     v_xp int;
     v_lvl int;
     v_today text := to_char(current_date, 'YYYY-MM-DD');
 begin
-    v_bal := public.claim_daily('40404040-4040-4040-4040-404040404040', 'challenge', v_today);
-    if v_bal <> 215 then
-        raise exception 'FAIL T16: 3-arg claim returned hearts=% (expected 215)', v_bal;
+    begin
+        perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'challenge', v_today);
+    exception when others then
+        v_failed := true;
+        if sqlerrm not like '%permission denied%' then
+            raise exception 'FAIL T16: 3-arg claim_daily rejected with the wrong error: %', sqlerrm;
+        end if;
+    end;
+    if not v_failed then
+        raise exception 'FAIL T16: 3-arg claim_daily as authenticated succeeded';
     end if;
     select xp, level, hearts_balance into v_xp, v_lvl, v_bal from public.profiles where id = '20202020-2020-2020-2020-202020202020';
-    if v_xp <> 30 or v_lvl <> 1 or v_bal <> 215 then
-        raise exception 'FAIL T16: B profile xp=%, level=%, hearts=% (expected 30, 1, 215)', v_xp, v_lvl, v_bal;
+    if v_xp <> 30 or v_lvl <> 1 or v_bal <> 200 then
+        raise exception 'FAIL T16: B profile xp=%, level=%, hearts=% (expected 30, 1, 200)', v_xp, v_lvl, v_bal;
     end if;
-    raise notice 'PASS T16: 3-arg claim_daily unchanged (B +15 hearts, xp still 30)';
+    raise notice 'PASS T16: 3-arg claim_daily permission denied for authenticated (B unchanged, 200 hearts, xp 30)';
 end $$;
 reset role;
 select set_config('request.jwt.claims', null, true);
 
 -- ---------------------------------------------------------------------------
--- T17: exact level boundary — A claims task-2 with xp 60 and lands on
--- exactly 450 XP = level 4.
+-- T17: exact level boundary — A claims task 2 at today's derived
+-- XP amount and lands on exactly 450 XP = level 4. A's profile xp
+-- is first re-staged (test data only, as postgres) to 450 minus the
+-- derived amount, so the boundary assertion holds on any date; the
+-- earlier totals were already asserted in T11/T14/T15.
 -- ---------------------------------------------------------------------------
+do $$
+declare
+    v_today text := to_char(current_date, 'YYYY-MM-DD');
+    v_derived int;
+begin
+    v_derived := pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-2', v_today);
+    perform set_config('duoplay.internal_write', 'on', true);
+    update public.profiles set xp = 450 - v_derived, level = public.level_for_xp(450 - v_derived)
+    where id = '10101010-1010-1010-1010-101010101010';
+end $$;
+
 select set_config('duoplay.internal_write', 'off', true);
 set role authenticated;
 select set_config('request.jwt.claims', '{"sub":"10101010-1010-1010-1010-101010101010","role":"authenticated"}', true);
@@ -650,19 +848,22 @@ declare
     v_total int;
     v_level int;
     v_today text := to_char(current_date, 'YYYY-MM-DD');
+    v_task2 text := 'task:daily-' || to_char(current_date, 'YYYY-MM-DD') || '-task-2';
+    v_derived int;
     v_xp int;
     v_lvl int;
 begin
+    v_derived := pg_temp.duoplay_test_derived_xp(v_task2, v_today);
     select hearts_balance, xp_gained, total_xp, level into v_hearts, v_gained, v_total, v_level
-    from public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:task-2', v_today, 60);
-    if v_hearts <> 550 or v_gained <> 60 or v_total <> 450 or v_level <> 4 then
-        raise exception 'FAIL T17: task claim returned hearts=%, gained=%, total=%, level=% (expected 550, 60, 450, 4)', v_hearts, v_gained, v_total, v_level;
+    from public.claim_daily('40404040-4040-4040-4040-404040404040', v_task2, v_today, v_derived);
+    if v_hearts <> 550 or v_gained <> v_derived or v_total <> 450 or v_level <> 4 then
+        raise exception 'FAIL T17: task claim returned hearts=%, gained=%, total=%, level=% (expected 550, %, 450, 4)', v_hearts, v_gained, v_total, v_level, v_derived;
     end if;
     select xp, level into v_xp, v_lvl from public.profiles where id = '10101010-1010-1010-1010-101010101010';
     if v_xp <> 450 or v_lvl <> 4 then
         raise exception 'FAIL T17: A profile xp=%, level=% (expected 450, 4)', v_xp, v_lvl;
     end if;
-    raise notice 'PASS T17: A lands on exactly 450 XP = level 4';
+    raise notice 'PASS T17: A lands on exactly 450 XP = level 4 (derived task 2 XP %)', v_derived;
 end $$;
 reset role;
 select set_config('request.jwt.claims', null, true);
@@ -708,8 +909,10 @@ begin
 
     -- The profiles_guard trigger blocks balance/xp writes from direct
     -- statements, so the flag is set for this setup transaction only.
-    -- A starts at xp 60 so the +50 bonus crosses the level-2
-    -- threshold (100 XP): 60 + 50 = 110 -> level 2.
+    -- A starts at xp 60. The task claims bank derived XP too
+    -- (Phase 8), so B3 re-stages A back to xp 60 before the bonus
+    -- claim, keeping the +50 bonus crossing the level-2 threshold
+    -- (100 XP): 60 + 50 = 110 -> level 2.
     perform set_config('duoplay.internal_write', 'on', true);
     update public.profiles set hearts_balance = 100, xp = 60
     where id = '10101010-1010-1010-1010-101010101010';
@@ -772,8 +975,12 @@ declare
     v_err text := '';
     v_today text := to_char(current_date, 'YYYY-MM-DD');
 begin
-    perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:bonus-alpha', v_today);
-    perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:bonus-beta', v_today);
+    perform public.claim_daily('40404040-4040-4040-4040-404040404040',
+        'task:daily-' || v_today || '-task-1', v_today,
+        pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-1', v_today));
+    perform public.claim_daily('40404040-4040-4040-4040-404040404040',
+        'task:daily-' || v_today || '-task-2', v_today,
+        pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-2', v_today));
 
     begin
         perform public.claim_all_tasks_bonus('40404040-4040-4040-4040-404040404040', v_today);
@@ -795,19 +1002,52 @@ select set_config('request.jwt.claims', null, true);
 do $$
 declare
     v_a int;
+    v_xp int;
+    v_today text := to_char(current_date, 'YYYY-MM-DD');
+    v_expected_xp int;
 begin
-    select hearts_balance into v_a from public.profiles where id = '10101010-1010-1010-1010-101010101010';
+    v_expected_xp := 60
+        + pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-1', v_today)
+        + pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-2', v_today);
+    select hearts_balance, xp into v_a, v_xp from public.profiles where id = '10101010-1010-1010-1010-101010101010';
     if v_a <> 110 then
         raise exception 'FAIL B2: expected A hearts=110 (100 + 2 tasks x 5), got %', v_a;
     end if;
-    raise notice 'PASS B2b: A=110 after the two task claims, bonus paid nothing';
+    if v_xp <> v_expected_xp then
+        raise exception 'FAIL B2: expected A xp=% (60 + derived task 1/2 XP), got %', v_expected_xp, v_xp;
+    end if;
+    raise notice 'PASS B2b: A=110 xp=% after the two task claims, bonus paid nothing', v_expected_xp;
 end $$;
 
 -- ---------------------------------------------------------------------------
 -- B3: with 3 of 3 tasks claimed, the bonus pays exactly +30 Hearts
 -- and +50 XP, returns the new totals, and recomputes the level
--- (xp 60 + 50 = 110 crosses the level-2 threshold of 100).
+-- (xp 60 + 50 = 110 crosses the level-2 threshold of 100). The
+-- task claims bank derived XP (Phase 8), so after the third task
+-- claim A's xp is re-staged to 60 / level 1 (test data only, as
+-- postgres) to keep the bonus itself proving the crossing.
 -- ---------------------------------------------------------------------------
+select set_config('duoplay.internal_write', 'off', true);
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"10101010-1010-1010-1010-101010101010","role":"authenticated"}', true);
+do $$
+declare
+    v_today text := to_char(current_date, 'YYYY-MM-DD');
+begin
+    perform public.claim_daily('40404040-4040-4040-4040-404040404040',
+        'task:daily-' || v_today || '-task-3', v_today,
+        pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-3', v_today));
+end $$;
+reset role;
+select set_config('request.jwt.claims', null, true);
+
+do $$
+begin
+    perform set_config('duoplay.internal_write', 'on', true);
+    update public.profiles set xp = 60, level = 1
+    where id = '10101010-1010-1010-1010-101010101010';
+end $$;
+
 select set_config('duoplay.internal_write', 'off', true);
 set role authenticated;
 select set_config('request.jwt.claims', '{"sub":"10101010-1010-1010-1010-101010101010","role":"authenticated"}', true);
@@ -818,8 +1058,6 @@ declare
     v_x int;
     v_n int;
 begin
-    perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:bonus-gamma', v_today);
-
     select hearts_balance, xp into v_h, v_x
     from public.claim_all_tasks_bonus('40404040-4040-4040-4040-404040404040', v_today);
     if v_h <> 145 or v_x <> 110 then
@@ -916,9 +1154,15 @@ declare
     v_err text := '';
     v_today text := to_char(current_date, 'YYYY-MM-DD');
 begin
-    perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:bonus-alpha', v_today);
-    perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:bonus-beta', v_today);
-    perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:bonus-gamma', v_today);
+    perform public.claim_daily('40404040-4040-4040-4040-404040404040',
+        'task:daily-' || v_today || '-task-1', v_today,
+        pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-1', v_today));
+    perform public.claim_daily('40404040-4040-4040-4040-404040404040',
+        'task:daily-' || v_today || '-task-2', v_today,
+        pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-2', v_today));
+    perform public.claim_daily('40404040-4040-4040-4040-404040404040',
+        'task:daily-' || v_today || '-task-3', v_today,
+        pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-3', v_today));
 
     begin
         perform public.claim_all_tasks_bonus('40404040-4040-4040-4040-404040404040', v_today);
@@ -941,12 +1185,19 @@ do $$
 declare
     v_b int;
     v_xp int;
+    v_today text := to_char(current_date, 'YYYY-MM-DD');
+    v_expected_xp int;
 begin
+    -- B's xp is exactly the three derived task amounts: the task
+    -- claims paid, the +50 bonus XP did not.
+    v_expected_xp := pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-1', v_today)
+        + pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-2', v_today)
+        + pg_temp.duoplay_test_derived_xp('task:daily-' || v_today || '-task-3', v_today);
     select hearts_balance, xp into v_b, v_xp from public.profiles where id = '20202020-2020-2020-2020-202020202020';
-    if v_b <> 115 or v_xp <> 0 then
-        raise exception 'FAIL B5: expected B hearts=115 (100 + 3 tasks x 5) xp=0, got hearts=% xp=%', v_b, v_xp;
+    if v_b <> 115 or v_xp <> v_expected_xp then
+        raise exception 'FAIL B5: expected B hearts=115 (100 + 3 tasks x 5) xp=% (derived tasks only), got hearts=% xp=%', v_expected_xp, v_b, v_xp;
     end if;
-    raise notice 'PASS B5b: B=115 xp=0 — only the three task claims paid, no bonus';
+    raise notice 'PASS B5b: B=115 xp=% — only the three task claims paid, no bonus', v_expected_xp;
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -1004,16 +1255,28 @@ declare
     v_yesterday text := to_char(current_date - 1, 'YYYY-MM-DD');
     v_h int;
     v_x int;
+    v_expected_xp int;
 begin
-    perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:y-alpha', v_yesterday);
-    perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:y-beta', v_yesterday);
-    perform public.claim_daily('40404040-4040-4040-4040-404040404040', 'task:y-gamma', v_yesterday);
+    perform public.claim_daily('40404040-4040-4040-4040-404040404040',
+        'task:daily-' || v_yesterday || '-task-1', v_yesterday,
+        pg_temp.duoplay_test_derived_xp('task:daily-' || v_yesterday || '-task-1', v_yesterday));
+    perform public.claim_daily('40404040-4040-4040-4040-404040404040',
+        'task:daily-' || v_yesterday || '-task-2', v_yesterday,
+        pg_temp.duoplay_test_derived_xp('task:daily-' || v_yesterday || '-task-2', v_yesterday));
+    perform public.claim_daily('40404040-4040-4040-4040-404040404040',
+        'task:daily-' || v_yesterday || '-task-3', v_yesterday,
+        pg_temp.duoplay_test_derived_xp('task:daily-' || v_yesterday || '-task-3', v_yesterday));
 
     select hearts_balance, xp into v_h, v_x
     from public.claim_all_tasks_bonus('40404040-4040-4040-4040-404040404040', v_yesterday);
-    -- A was 145/110; +15 for the three yesterday tasks, +30/+50 bonus.
-    if v_h <> 190 or v_x <> 160 then
-        raise exception 'FAIL B7: yesterday bonus returned hearts=% xp=% (expected 190 / 160)', v_h, v_x;
+    -- A was 145 hearts / 110 xp; +15 hearts and the derived XP for
+    -- the three yesterday tasks, +30/+50 bonus.
+    v_expected_xp := 160
+        + pg_temp.duoplay_test_derived_xp('task:daily-' || v_yesterday || '-task-1', v_yesterday)
+        + pg_temp.duoplay_test_derived_xp('task:daily-' || v_yesterday || '-task-2', v_yesterday)
+        + pg_temp.duoplay_test_derived_xp('task:daily-' || v_yesterday || '-task-3', v_yesterday);
+    if v_h <> 190 or v_x <> v_expected_xp then
+        raise exception 'FAIL B7: yesterday bonus returned hearts=% xp=% (expected 190 / %)', v_h, v_x, v_expected_xp;
     end if;
 
     begin
@@ -1038,13 +1301,21 @@ declare
     v_a int;
     v_xp int;
     v_level int;
+    v_yesterday text := to_char(current_date - 1, 'YYYY-MM-DD');
+    v_expected_xp int;
+    v_expected_level int;
 begin
+    v_expected_xp := 160
+        + pg_temp.duoplay_test_derived_xp('task:daily-' || v_yesterday || '-task-1', v_yesterday)
+        + pg_temp.duoplay_test_derived_xp('task:daily-' || v_yesterday || '-task-2', v_yesterday)
+        + pg_temp.duoplay_test_derived_xp('task:daily-' || v_yesterday || '-task-3', v_yesterday);
+    v_expected_level := public.level_for_xp(v_expected_xp);
     select hearts_balance, xp, level into v_a, v_xp, v_level
     from public.profiles where id = '10101010-1010-1010-1010-101010101010';
-    if v_a <> 190 or v_xp <> 160 or v_level <> 2 then
-        raise exception 'FAIL B7: expected A hearts=190 xp=160 level=2, got hearts=% xp=% level=%', v_a, v_xp, v_level;
+    if v_a <> 190 or v_xp <> v_expected_xp or v_level <> v_expected_level then
+        raise exception 'FAIL B7: expected A hearts=190 xp=% level=%, got hearts=% xp=% level=%', v_expected_xp, v_expected_level, v_a, v_xp, v_level;
     end if;
-    raise notice 'PASS B7b: A hearts=190, xp=160, level=2 after yesterday''s bonus';
+    raise notice 'PASS B7b: A hearts=190, xp=%, level=% after yesterday''s bonus', v_expected_xp, v_expected_level;
 end $$;
 
 -- ---------------------------------------------------------------------------

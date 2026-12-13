@@ -14,7 +14,7 @@ enum class GameType(
     MEMORY_MATCH("memory_match", "Memory Match", "Same shuffled board for both. Most pairs wins.", 4, true, true),
     ROCK_PAPER_SCISSORS("rock_paper_scissors", "Rock Paper Scissors", "Best of 5. No skill, all nerve.", 2, true, true),
     QUIZ_DUEL("quiz_duel", "Quiz Duel", "Same 10 questions. Faster correct answers score more.", 5, true, true),
-    WORD_DUEL("word_duel", "Word Duel", "Wordle-style rounds and word scrambles. 5 rounds.", 5, true, true),
+    WORD_DUEL("word_duel", "Word Duel", "Five-letter guessing rounds and word scrambles. 5 rounds.", 5, true, true),
     DOTS_AND_BOXES("dots_and_boxes", "Dots and Boxes", "Draw lines, claim boxes, steal the board.", 5, true, true),
     GOMOKU("gomoku", "Gomoku", "Five in a row on a 15 by 15 board.", 8, true, true),
     BATTLESHIP("battleship", "Sea Battle", "Place ships in secret, then hunt your partner's fleet.", 12, true, true),

@@ -1,6 +1,7 @@
 package com.duoplay.app.data.repository
 
 import com.duoplay.app.core.util.InviteCodeGenerator
+import com.duoplay.app.core.util.PairSelection
 import com.duoplay.app.core.util.SupabaseIdGuard
 import com.duoplay.app.data.remote.SupabaseClientProvider
 import com.duoplay.app.data.remote.SupabaseConfig
@@ -114,12 +115,25 @@ class SupabasePairingRepository @Inject constructor() : PairingRepository {
         val supabase = client() ?: return null
         val userId = supabase.auth.currentUserOrNull()?.id ?: return null
         return runCatching {
+            // A user can belong to several pair rows (unpair
+            // archives, re-pairing inserts a fresh row), so read
+            // them ALL and let PairSelection pick: live beats
+            // archived, latest wins within a class. The old
+            // decodeSingleOrNull failed on the second row and the
+            // failure was swallowed as "no pair", leaving a
+            // re-paired user looking unpaired (Phase 3 item 5).
+            // Still null on a genuine read failure: callers in
+            // other workstreams treat null as unpaired and do not
+            // catch, so throwing here would crash them — the owned
+            // screens surface the failure via the profile check
+            // instead (see HomeViewModel).
             val asOne = supabase.from("pairs").select {
                 filter { eq("player_one_id", userId) }
-            }.decodeSingleOrNull<PairRow>()?.toPair()
-            asOne ?: supabase.from("pairs").select {
+            }.decodeList<PairRow>().map { it.toPair() }
+            val asTwo = supabase.from("pairs").select {
                 filter { eq("player_two_id", userId) }
-            }.decodeSingleOrNull<PairRow>()?.toPair()
+            }.decodeList<PairRow>().map { it.toPair() }
+            PairSelection.chooseMyPair(asOne + asTwo)
         }.getOrNull()
     }
 
@@ -348,6 +362,13 @@ class SupabasePairingRepository @Inject constructor() : PairingRepository {
         val supabase = client() ?: return@flow
         val myId = supabase.auth.currentUserOrNull()?.id ?: return@flow
         val pair = myPair() ?: return@flow
+        // Presence is per pair: if the pair just read is not the one
+        // asked about (archived since, or a newer pair replaced it),
+        // report nobody online instead of tracking the wrong pair.
+        if (pair.id != pairId || pair.archivedAtEpochMs != null) {
+            emit(false)
+            return@flow
+        }
         val partnerId = if (pair.playerOneId == myId) pair.playerTwoId else pair.playerOneId
         if (partnerId.isBlank()) {
             emit(false)

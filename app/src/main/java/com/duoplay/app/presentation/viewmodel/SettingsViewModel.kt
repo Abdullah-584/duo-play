@@ -2,7 +2,10 @@ package com.duoplay.app.presentation.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.duoplay.app.core.util.PendingDeepLink
+import com.duoplay.app.data.local.AppDatabase
 import com.duoplay.app.data.local.PreferencesStore
+import com.duoplay.app.data.local.clearAllLocalData
 import com.duoplay.app.domain.repository.AuthRepository
 import com.duoplay.app.notifications.ReminderScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -19,6 +22,8 @@ class SettingsViewModel @Inject constructor(
     private val preferencesStore: PreferencesStore,
     private val authRepository: AuthRepository,
     private val reminderScheduler: ReminderScheduler,
+    private val appDatabase: AppDatabase,
+    private val pendingDeepLink: PendingDeepLink,
 ) : ViewModel() {
 
     val themeMode: StateFlow<String> = preferencesStore.themeMode
@@ -73,7 +78,19 @@ class SettingsViewModel @Inject constructor(
             _isDeletingAccount.value = false
             result
                 .onSuccess {
-                    preferencesStore.clearAll()
+                    // Phase 3 item 4: deletion leaves NO local data.
+                    // Online the repository only removed the server
+                    // account + session, so the Room cache, every
+                    // preference, all reminder work (note reminders
+                    // carry note text) and any pending invite link
+                    // are wiped here. Offline the repository already
+                    // wiped Room + preferences; repeating it is
+                    // harmless. Each step is contained so one failure
+                    // cannot strand the user on a deleted account.
+                    runCatching { appDatabase.clearAllLocalData() }
+                    runCatching { preferencesStore.clearAll() }
+                    runCatching { reminderScheduler.cancelAllReminders() }
+                    pendingDeepLink.clear()
                     onDeleted()
                 }
                 .onFailure { error ->
@@ -129,9 +146,27 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferencesStore.setDisplayNameOverride(name) }
     }
 
+    /**
+     * Sign-out with full local cleanup (Phase 3 item 4): after the
+     * session ends, every user/pair-scoped preference, the Room
+     * cache, note reminders (their text carries note title/body)
+     * and any pending invite link are cleared, so nothing from
+     * this user shows for the next account on the same phone.
+     * Device preferences (theme mode, notifications, haptics, 8pm
+     * reminder + its generic daily work, onboarding-done) survive
+     * — see LocalDataCleanup. Cleanup runs BEFORE [onDone]
+     * navigation and each step is contained: the user asked to
+     * sign out, so a cleanup failure must not keep them signed in
+     * on screen. Offline, LocalAuthRepository.signOut already did
+     * the preference/Room part; repeating it is harmless.
+     */
     fun signOut(onDone: () -> Unit) {
         viewModelScope.launch {
-            authRepository.signOut()
+            runCatching { authRepository.signOut() }
+            runCatching { preferencesStore.clearForSignOut() }
+            runCatching { appDatabase.clearAllLocalData() }
+            runCatching { reminderScheduler.cancelNoteReminders() }
+            pendingDeepLink.clear()
             onDone()
         }
     }

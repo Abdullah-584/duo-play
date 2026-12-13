@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.compose.ui.semantics.Role
 import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayShapes
 import com.duoplay.app.core.theme.DuoPlaySpacing
@@ -56,6 +57,7 @@ import com.duoplay.app.core.util.themeColorsFor
 import com.duoplay.app.domain.engine.ThemeShop
 import com.duoplay.app.presentation.components.DarkCard
 import com.duoplay.app.presentation.components.HeartsPill
+import com.duoplay.app.presentation.components.LoadErrorBanner
 import com.duoplay.app.presentation.viewmodel.HeartsViewModel
 
 /**
@@ -114,7 +116,11 @@ fun ShopScreen(
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(colors.surfaceElevated)
-                        .clickable(onClick = onBack),
+                        .clickable(
+                            onClickLabel = stringResource(R.string.back),
+                            role = Role.Button,
+                            onClick = onBack,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -173,6 +179,11 @@ fun ShopScreen(
                         )
                     }
                 }
+            }
+        }
+        if (state.loadError) {
+            item {
+                LoadErrorBanner(onRetry = { viewModel.refresh() })
             }
         }
         state.message?.let { message ->

@@ -27,12 +27,28 @@ class WinViewModel @Inject constructor(
     private val _streakDays = MutableStateFlow<Int?>(null)
     val streakDays: StateFlow<Int?> = _streakDays.asStateFlow()
 
-    init {
+    // Phase 3 item 5: a failed streak read is distinguishable from
+    // "no streak" so the screen can offer retry instead of silently
+    // showing the no-streak card.
+    private val _loadError = MutableStateFlow(false)
+    val loadError: StateFlow<Boolean> = _loadError.asStateFlow()
+
+    init { refresh() }
+
+    fun refresh() {
         viewModelScope.launch {
             val pair = pairingRepository.myPair()?.takeIf { it.archivedAtEpochMs == null }
-            _streakDays.value = pair?.let {
-                runCatching { streakRepository.streak(it.id).currentDays }.getOrNull()
+            if (pair == null) {
+                _streakDays.value = null
+                _loadError.value = false
+                return@launch
             }
+            streakRepository.streak(pair.id)
+                .onSuccess {
+                    _streakDays.value = it.currentDays
+                    _loadError.value = false
+                }
+                .onFailure { _loadError.value = true }
         }
     }
 }

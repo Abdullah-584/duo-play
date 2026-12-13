@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.ui.semantics.Role
 import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayShapes
 import com.duoplay.app.core.theme.DuoPlaySpacing
@@ -66,6 +67,7 @@ import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.PlayerId
 import com.duoplay.app.presentation.components.CrownBadge
 import com.duoplay.app.presentation.components.DuoButton
+import com.duoplay.app.presentation.components.LoadErrorBanner
 import com.duoplay.app.presentation.components.PlayerSide
 import com.duoplay.app.presentation.components.fill
 import com.duoplay.app.presentation.components.mark
@@ -120,13 +122,16 @@ fun WinScreen(
     val colors = DuoPlayThemeTokens.colors
     // The game screen's names (its view model is scoped to the game
     // back-stack entry); role labels when there is no game view model.
+    val fallbackNameOne = stringResource(R.string.games_player_one_name)
+    val fallbackNameTwo = stringResource(R.string.games_player_two_name)
     val nameOne by (gameViewModel?.playerOneName ?: remember {
-        MutableStateFlow("Player One")
+        MutableStateFlow(fallbackNameOne)
     }).collectAsState()
     val nameTwo by (gameViewModel?.playerTwoName ?: remember {
-        MutableStateFlow("Player Two")
+        MutableStateFlow(fallbackNameTwo)
     }).collectAsState()
     val streakDays by winViewModel.streakDays.collectAsState()
+    val streakLoadError by winViewModel.loadError.collectAsState()
     // XP this match banked for this device's user (v1.19, Fix 2):
     // the real value award_match_xp returned. Null until the award
     // lands or when it failed — the card is then hidden rather than
@@ -167,7 +172,7 @@ fun WinScreen(
         null -> null
     }
     // Seat two is the bot in bot mode, never the partner's name.
-    val nameTwoDisplay = if (mode == GameMode.BOT) "Bot" else nameTwo
+    val nameTwoDisplay = if (mode == GameMode.BOT) stringResource(R.string.bot) else nameTwo
     val subtitle = if (mode == GameMode.BOT) {
         stringResource(R.string.games_win_subtitle_bot, game.title, bestOf)
     } else {
@@ -423,6 +428,10 @@ fun WinScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                if (streakLoadError) {
+                    Spacer(modifier = Modifier.height(DuoPlaySpacing.sm))
+                    LoadErrorBanner(onRetry = { winViewModel.refresh() })
+                }
                 Spacer(modifier = Modifier.height(DuoPlaySpacing.sm))
                 // XP gained (v1.19, Fix 2): the REAL banked value from
                 // award_match_xp, shown only once it has landed. A
@@ -533,7 +542,8 @@ fun WinScreen(
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onStats() }
+                        .clickable(role = Role.Button) { onStats() }
+                        .heightIn(min = 48.dp)
                         .padding(vertical = DuoPlaySpacing.sm),
                 )
             }

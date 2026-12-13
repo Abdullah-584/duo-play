@@ -16,16 +16,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.duoplay.app.data.content.QuizCategory
+import com.duoplay.app.core.util.rangeToApply
 import com.duoplay.app.domain.engine.QuizAnswer
 import com.duoplay.app.domain.engine.QuizDuelEngine
+import com.duoplay.app.domain.engine.QuizSetup
 import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
@@ -61,6 +65,7 @@ fun QuizDuelScreen(
      */
     onGameOver: (PlayerId?, Int, Int, String) -> Unit = { _, _, _, _ -> },
 ) {
+    val context = LocalContext.current
     // Phase 5: settings-gated haptics — off means no vibration anywhere.
     val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
     val onlineConfigured by viewModel.onlineConfigured.collectAsState()
@@ -84,7 +89,7 @@ fun QuizDuelScreen(
     var index by rememberSaveable { mutableStateOf(0) }
     var scoreOne by rememberSaveable { mutableStateOf(0) }
     var scoreTwo by rememberSaveable { mutableStateOf(0) }
-    var phase by remember { mutableStateOf(QuizPhase.PLAYER_ONE) }
+    var phase by rememberSaveable { mutableStateOf(QuizPhase.PLAYER_ONE) }
     var selected by rememberSaveable { mutableStateOf<Int?>(null) }
     var questionStartMs by rememberSaveable { mutableStateOf(System.currentTimeMillis()) }
     var botAnswering by rememberSaveable { mutableStateOf(false) }
@@ -104,22 +109,52 @@ fun QuizDuelScreen(
     // choice stays hidden until this player has answered that
     // question; only the fact they answered is shown before that.
     val onlineMoves by viewModel.onlineMoves.collectAsState()
+    val onlineIsMyTurn by viewModel.onlineIsMyTurn.collectAsState()
     val onlineSlot by viewModel.onlinePlayerSlot.collectAsState()
     // The SERVER match id (same on both phones), from the ViewModel —
     // never a client-generated id. The host derives the setup seed
     // from it, so both devices build the identical question list.
     val onlineMatchId by viewModel.onlineMatchId.collectAsState()
     var onlineSetupSentFor by rememberSaveable { mutableStateOf<String?>(null) }
-    val onlineSetup = remember(onlineMoves) {
-        onlineMoves.mapNotNull { engine.setupFromJson(it.moveJson) }.firstOrNull()
+    // Phase 2 incremental fold: only the new tail of the move list
+    // is parsed and appended; a range starting at 0 (first fold,
+    // rejoin, list reset) starts the parsed lists again. The
+    // engine replay below still runs over the parsed lists on each
+    // change — that part is engine-owned.
+    var onlineSetup by remember(onlineMatchId) { mutableStateOf<QuizSetup?>(null) }
+    var onlineAnswers by remember(onlineMatchId) { mutableStateOf<List<QuizAnswer>>(emptyList()) }
+    var appliedOnlineCount by remember(onlineMatchId) { mutableIntStateOf(0) }
+    LaunchedEffect(onlineMoves) {
+        if (effectiveMode == GameMode.ONLINE) {
+            val range = rangeToApply(appliedOnlineCount, onlineMoves.size)
+            if (range != null) {
+                var setup = if (range.first == 0) null else onlineSetup
+                var answers = if (range.first == 0) emptyList() else onlineAnswers
+                for (i in range) {
+                    if (setup == null) setup = engine.setupFromJson(onlineMoves[i].moveJson)
+                    engine.moveFromJson(onlineMoves[i].moveJson)?.let { answers = answers + it }
+                }
+                onlineSetup = setup
+                onlineAnswers = answers
+                appliedOnlineCount = onlineMoves.size
+            }
+        }
+    }
+
+    // Phase 2 turn publishing: simultaneous answers, so this
+    // device may always act once READY.
+    // Keyed on the connection too: setOnlineTurn is ignored until
+    // flexible mode is selected, so republishing on READY covers
+    // any declaration-order race with the start effect.
+    LaunchedEffect(effectiveMode, onlineConnection) {
+        if (effectiveMode == GameMode.ONLINE) {
+            viewModel.setOnlineTurn(true)
+        }
     }
     val onlineQuestions = remember(onlineSetup) {
         onlineSetup?.let { engine.questionsForAll(it.count, it.seed) }.orEmpty()
     }
     val onlineCount = onlineSetup?.count ?: 10
-    val onlineAnswers = remember(onlineMoves) {
-        onlineMoves.mapNotNull { engine.moveFromJson(it.moveJson) }
-    }
     val onlineReplay = remember(onlineQuestions, onlineAnswers) {
         if (onlineQuestions.isEmpty()) null else engine.replayAnswers(onlineQuestions, onlineAnswers)
     }
@@ -164,6 +199,15 @@ fun QuizDuelScreen(
         onlineReplay?.answers?.get(q)?.containsKey(PlayerId.TWO) == true
     }
 
+    // Phase 2 input gate: online taps only once the match is READY
+    // (id known, initial moves applied, channel subscribed) and it
+    // is this device's turn. On one shared phone (online not
+    // configured) both players tap here, so the turn half is skipped
+    // and only READY gates. Local/bot modes are unaffected.
+    val onlineInputEnabled = effectiveMode != GameMode.ONLINE ||
+        (onlineConnection == OnlineConnectionState.READY &&
+            (!onlineConfigured || onlineIsMyTurn))
+
     // The record is only a template (pair + game): its id is ignored
     // — the server returns the real match id (see GameViewModel).
     fun onlineRecord(): MatchRecord = MatchRecord(
@@ -201,8 +245,12 @@ fun QuizDuelScreen(
     // retried until the setup appears in the move list; the effect
     // restarts on every move change, so a successful send cancels the
     // retry loop before it can send twice.
-    LaunchedEffect(onlineMatchId, onlineMoves) {
+    LaunchedEffect(onlineMatchId, onlineMoves, onlineSetup, onlineConnection) {
         if (effectiveMode != GameMode.ONLINE) return@LaunchedEffect
+        // Phase 2: the setup is an online move — send it only once
+        // READY instead of firing into a match that may not exist
+        // yet and relying on the retry loop below.
+        if (onlineConnection != OnlineConnectionState.READY) return@LaunchedEffect
         if (onlineSlot != PlayerId.ONE) return@LaunchedEffect
         val matchId = onlineMatchId ?: return@LaunchedEffect
         if (onlineSetupSentFor == matchId) return@LaunchedEffect
@@ -223,9 +271,18 @@ fun QuizDuelScreen(
 
     // The answer timer restarts whenever the question or the answering
     // player changes, so each player is timed on their own answer.
+    // Phase 2 server clock: the online start stamp and the answer
+    // millis both read viewModel.serverNowMs(), so device-clock
+    // skew does not count as answer time. There is no shared start
+    // to anchor to — each player is timed from when the question
+    // reaches their own device, which is the game's design — so
+    // the remaining limit is display latency, not clock error.
+    // Kept separate from the local questionStartMs so switching
+    // modes never mixes the two clocks.
+    var onlineQuestionStartMs by remember { mutableStateOf(0L) }
     LaunchedEffect(onlineDisplayQ, onlineActor, effectiveMode) {
         if (effectiveMode == GameMode.ONLINE) {
-            questionStartMs = System.currentTimeMillis()
+            onlineQuestionStartMs = viewModel.serverNowMs()
         }
     }
 
@@ -269,9 +326,10 @@ fun QuizDuelScreen(
     fun answer(optionIndex: Int) {
         haptics.tap()
         if (effectiveMode == GameMode.ONLINE) {
+            if (!onlineInputEnabled) return
             val q = onlineDisplayQ ?: return
             if (onlineReplay?.answers?.get(q)?.containsKey(onlineActor) == true) return
-            val millis = System.currentTimeMillis() - questionStartMs
+            val millis = viewModel.serverNowMs() - onlineQuestionStartMs
             viewModel.sendOnlineMove(
                 engine.moveToJson(QuizAnswer(onlineActor, q, optionIndex, millis)),
                 viewModel.nextOnlineSequence(),
@@ -337,26 +395,26 @@ fun QuizDuelScreen(
     }
 
     val turnText = when {
-        effectiveMode == GameMode.ONLINE && onlineSetup == null -> "Waiting for the duel to start"
-        effectiveMode == GameMode.ONLINE && onlineDuelOver -> "Duel finished"
+        effectiveMode == GameMode.ONLINE && onlineSetup == null -> stringResource(R.string.games_waiting_duel_start)
+        effectiveMode == GameMode.ONLINE && onlineDuelOver -> stringResource(R.string.games_duel_finished)
         effectiveMode == GameMode.ONLINE && onlineDisplayQ == null ->
-            "You answered all $onlineCount questions. Waiting for your partner to finish."
+            stringResource(R.string.games_couple_quiz_you_answered_all_questions_waiting_for, onlineCount)
         effectiveMode == GameMode.ONLINE -> {
             val q = onlineDisplayQ ?: 0
-            "Question ${q + 1} of $onlineCount. $nameOne answered $onlineAnsweredOne, $nameTwo answered $onlineAnsweredTwo."
+            stringResource(R.string.games_quiz_duel_question_of_answered_answered, q + 1, onlineCount, nameOne, onlineAnsweredOne, nameTwo, onlineAnsweredTwo)
         }
-        !started -> "Pick a category, then start the duel"
-        duelOver -> "Duel finished"
-        phase == QuizPhase.PLAYER_ONE -> "$nameOne: answer question ${index + 1} of ${questions.size}"
-        botAnswering -> "Bot is answering"
-        else -> "$nameTwo: answer question ${index + 1} of ${questions.size}"
+        !started -> stringResource(R.string.games_quiz_duel_pick_a_category_then_start_the)
+        duelOver -> stringResource(R.string.games_duel_finished)
+        phase == QuizPhase.PLAYER_ONE -> stringResource(R.string.games_quiz_duel_answer_question_of, nameOne, index + 1, questions.size)
+        botAnswering -> stringResource(R.string.games_quiz_duel_bot_is_answering)
+        else -> stringResource(R.string.games_quiz_duel_answer_question_of, nameTwo, index + 1, questions.size)
     }
 
     GameScreenScaffold(
         recordError = recordError,
         onRetryRecord = { viewModel.retryRecordMatch() },
         onDismissRecordError = { viewModel.clearRecordError() },
-        title = "Quiz Duel",
+        title = stringResource(R.string.games_quiz_duel_quiz_duel),
         scoreOne = displayScoreOne,
         scoreTwo = displayScoreTwo,
         turnText = turnText,
@@ -373,7 +431,7 @@ fun QuizDuelScreen(
         turnPlayerName = if (phase == QuizPhase.PLAYER_ONE) {
             nameOne
         } else if (effectiveMode == GameMode.BOT) {
-            "Bot"
+            stringResource(R.string.bot)
         } else {
             nameTwo
         },
@@ -396,7 +454,8 @@ fun QuizDuelScreen(
             )
             else -> stringResource(R.string.games_quiz_question_of, index + 1, questions.size)
         },
-        onlineConnection = onlineConnection,
+        viewModel = viewModel,
+        onRetryOnline = { startOnlineMatch() },
         onRefresh = { startGame() },
         rematchEnabled = displayDuelOver,
     ) {
@@ -409,7 +468,7 @@ fun QuizDuelScreen(
                 )
             } else if (onlineDuelOver) {
                 Text(
-                    text = "Duel finished. Points: $nameOne $onlineScoreOne - $onlineScoreTwo $nameTwo.",
+                    text = stringResource(R.string.games_duel_finished_points_line, nameOne, onlineScoreOne, onlineScoreTwo, nameTwo),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.bodyText,
                 )
@@ -430,7 +489,7 @@ fun QuizDuelScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Category: ${onlineQuestion.category.name.lowercase()}",
+                            text = stringResource(R.string.games_couple_quiz_category, onlineQuestion.category.name.lowercase()),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.bodyText,
                         )
@@ -461,17 +520,26 @@ fun QuizDuelScreen(
                         val correct = myAnswer.choice == onlineQuestion.correctIndex
                         Text(
                             text = if (correct) {
-                                "Correct"
+                                stringResource(R.string.games_quiz_duel_correct)
                             } else {
-                                "Wrong answer. The correct answer was ${onlineQuestion.options[onlineQuestion.correctIndex]}."
+                                stringResource(R.string.games_quiz_duel_wrong_answer_the_correct_answer_was, onlineQuestion.options[onlineQuestion.correctIndex])
                             },
                             style = MaterialTheme.typography.titleMedium,
                             color = if (correct) colors.playerTwoText else colors.playerOneText,
                         )
                         if (partnerAnswer != null) {
                             Text(
-                                text = "Partner chose ${onlineQuestion.options[partnerAnswer.choice]} - " +
-                                    if (partnerAnswer.choice == onlineQuestion.correctIndex) "correct" else "wrong",
+                                text = if (partnerAnswer.choice == onlineQuestion.correctIndex) {
+                                    stringResource(
+                                        R.string.games_quiz_duel_partner_chose_correct,
+                                        onlineQuestion.options[partnerAnswer.choice],
+                                    )
+                                } else {
+                                    stringResource(
+                                        R.string.games_quiz_duel_partner_chose_wrong,
+                                        onlineQuestion.options[partnerAnswer.choice],
+                                    )
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.bodyText,
                             )
@@ -483,21 +551,24 @@ fun QuizDuelScreen(
                         }
                     } else if (partnerAnswer != null) {
                         Text(
-                            text = "Partner answered question ${q + 1}. Your answer is still hidden from them until you answer.",
+                            text = stringResource(R.string.games_quiz_duel_partner_answered_question_your_answer_is, q + 1),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.bodyText,
                         )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "$nameOne answered $onlineAnsweredOne of $onlineCount. " +
-                            "$nameTwo answered $onlineAnsweredTwo of $onlineCount.",
+                        text = stringResource(
+                            R.string.games_quiz_duel_answered_both,
+                            nameOne, onlineAnsweredOne, onlineCount,
+                            nameTwo, onlineAnsweredTwo, onlineCount,
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.bodyText,
                     )
                 } else {
                     Text(
-                        text = "You answered all $onlineCount questions. Waiting for your partner to finish the duel.",
+                        text = stringResource(R.string.games_quiz_duel_you_answered_all_questions_waiting_for, onlineCount),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.bodyText,
                     )
@@ -521,13 +592,13 @@ fun QuizDuelScreen(
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
-            DuoButton(text = "Start duel", onClick = { startGame() }, modifier = Modifier.fillMaxWidth())
+            DuoButton(text = stringResource(R.string.games_quiz_duel_start_duel), onClick = { startGame() }, modifier = Modifier.fillMaxWidth())
         } else if (question != null && !duelOver) {
             PaperBoardCard {
                 Text(text = question.question, style = MaterialTheme.typography.titleMedium, color = colors.ink)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Category: ${question.category.name.lowercase()}",
+                    text = stringResource(R.string.games_couple_quiz_category, question.category.name.lowercase()),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.bodyText,
                 )
@@ -554,7 +625,7 @@ fun QuizDuelScreen(
                         if (isSelected) {
                             val correct = optionIndex == question.correctIndex
                             Text(
-                                text = if (correct) "Correct" else "Wrong answer",
+                                text = if (correct) stringResource(R.string.games_quiz_duel_correct) else stringResource(R.string.games_quiz_duel_wrong_answer),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (correct) colors.playerTwoText else colors.playerOneText,
                             )
@@ -575,7 +646,7 @@ fun QuizDuelScreen(
                     displayWinner,
                     displayScoreOne,
                     displayScoreTwo,
-                    "Points: $nameOne $displayScoreOne - $displayScoreTwo $nameTwo.",
+                    context.getString(R.string.games_points_line, nameOne, displayScoreOne, displayScoreTwo, nameTwo),
                 )
             }
         }

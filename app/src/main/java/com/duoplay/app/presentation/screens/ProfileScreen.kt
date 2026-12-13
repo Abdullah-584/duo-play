@@ -64,6 +64,7 @@ import com.duoplay.app.domain.model.Achievements
 import com.duoplay.app.presentation.components.DarkCard
 import com.duoplay.app.presentation.components.DarkPillButton
 import com.duoplay.app.presentation.components.IconChip
+import com.duoplay.app.presentation.components.LoadErrorBanner
 import com.duoplay.app.presentation.components.GhostButton
 import com.duoplay.app.presentation.components.PrimaryButton
 import com.duoplay.app.presentation.components.StatMiniCard
@@ -121,7 +122,7 @@ fun ProfileScreen(
     }
 
     val profile = homeState.profile
-    val displayName = homeState.displayName.ifBlank { "Player One" }
+    val displayName = homeState.displayName.ifBlank { stringResource(R.string.games_player_one_name) }
     val initials = profile?.avatarInitials?.ifBlank { displayName.take(2).uppercase() } ?: displayName.take(2).uppercase()
     val level = profile?.level ?: 1
     val xp = profile?.xp ?: 0
@@ -182,6 +183,17 @@ fun ProfileScreen(
                         )
                     }
                 }
+            }
+        }
+        // Profile/level/streak (Home) and achievements (Stats) are
+        // loaded data: a failure banners instead of showing
+        // "Player One", level 1 and 0 achievements as real.
+        if (homeState.loadError || statsState.loadError) {
+            item {
+                LoadErrorBanner(onRetry = {
+                    homeViewModel.refresh()
+                    statsViewModel.refresh()
+                })
             }
         }
         item {
@@ -608,16 +620,21 @@ private fun AchievementTile(achievement: Achievements.Achievement) {
         achievement.id.startsWith("tried_") -> colors.playerOne
         else -> colors.reward
     }
+    val achievementDescription = if (achievement.achieved) {
+        stringResource(
+            R.string.duo_achievement_achieved_description,
+            achievement.title, achievement.progressText,
+        )
+    } else {
+        stringResource(
+            R.string.duo_achievement_locked_description,
+            achievement.title, achievement.progressText,
+        )
+    }
     DarkCard(
         modifier = Modifier
             .width(112.dp)
-            .semantics {
-                contentDescription = if (achievement.achieved) {
-                    "${achievement.title}, achieved, ${achievement.progressText}"
-                } else {
-                    "${achievement.title}, locked, ${achievement.progressText}"
-                }
-            },
+            .semantics { contentDescription = achievementDescription },
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),

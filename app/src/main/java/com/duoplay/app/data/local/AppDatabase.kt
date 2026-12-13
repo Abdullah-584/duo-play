@@ -23,6 +23,8 @@ import com.duoplay.app.domain.model.Profile
 import com.duoplay.app.domain.model.StreakRestoreRecord
 import com.duoplay.app.domain.model.TreatRequest
 import com.duoplay.app.domain.model.TreatStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -325,6 +327,44 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
     }
+}
+
+/**
+ * Generation counter for local data (Phase 3 item 4). Sign-out and
+ * account deletion wipe Room and preferences, but the local
+ * repositories are singletons holding in-memory copies (notes, chat,
+ * the cached pair) that would otherwise keep serving the previous
+ * user's data to the next account on the same phone — the shared
+ * offline "local" bucket makes that directly visible. Cleanup bumps
+ * [generation]; a repository that sees a new generation drops its
+ * in-memory cache before its next read. Process death resets both
+ * the counter and the caches together, so no persistence is needed.
+ *
+ * NOTE for the match/hearts local repositories: adopt the same
+ * check (compare a stored generation against [generation] on each
+ * read) so their in-memory lists clear on account switch too.
+ */
+object LocalDataEpoch {
+    @Volatile
+    var generation: Long = 0L
+        private set
+
+    fun bump() {
+        generation += 1
+    }
+}
+
+/**
+ * Wipes every Room table and bumps [LocalDataEpoch] (Phase 3
+ * item 4). Runs on [Dispatchers.IO]: `clearAllTables()` throws when
+ * called on the main thread (Room's main-thread guard, and
+ * AppModule does not allow main-thread queries), which is exactly
+ * where viewModelScope runs — the offline account-deletion path
+ * used to fail for this reason.
+ */
+suspend fun AppDatabase.clearAllLocalData() {
+    withContext(Dispatchers.IO) { clearAllTables() }
+    LocalDataEpoch.bump()
 }
 
 // ---------------------------------------------------------------------------

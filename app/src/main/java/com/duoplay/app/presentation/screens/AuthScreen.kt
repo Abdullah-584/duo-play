@@ -263,7 +263,7 @@ fun AuthScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
+                            .heightIn(min = 48.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         CircularProgressIndicator(color = colors.playerOne)
@@ -306,7 +306,7 @@ fun AuthScreen(
                         if (isSignIn) AuthMode.SIGN_UP else AuthMode.SIGN_IN,
                     )
                 },
-                modifier = Modifier.height(48.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text(
                     text = if (isSignIn) {
@@ -350,7 +350,7 @@ private fun ConfirmationState(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp),
+                        .heightIn(min = 48.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator(color = colors.playerOne)

@@ -3,6 +3,7 @@ package com.duoplay.app.data.repository
 import com.duoplay.app.core.util.DateUtils
 import com.duoplay.app.core.util.StreakCalculator
 import com.duoplay.app.core.util.SupabaseIdGuard
+import com.duoplay.app.core.util.readResult
 import com.duoplay.app.data.remote.SupabaseClientProvider
 import com.duoplay.app.domain.model.StreakInfo
 import com.duoplay.app.domain.repository.StreakRepository
@@ -39,9 +40,20 @@ class SupabaseStreakRepository @Inject constructor() : StreakRepository {
     private fun notConfigured(): IllegalStateException =
         IllegalStateException("Supabase is not configured. Add supabase.url and supabase.anonKey to local.properties.")
 
-    override suspend fun streak(pairId: String): StreakInfo {
-        if (SupabaseIdGuard.isPlaceholder(pairId)) return StreakInfo()
-        val supabase = client() ?: throw notConfigured()
+    override suspend fun streak(pairId: String): Result<StreakInfo> {
+        // Result read (Phase 2 item 12): placeholder / unconfigured /
+        // network failure is a failure, never a zero streak. No row
+        // yet is a successful empty streak.
+        if (SupabaseIdGuard.isPlaceholder(pairId)) {
+            return Result.failure(
+                IllegalStateException("pairId is a placeholder id; pair first instead of reading a streak for it."),
+            )
+        }
+        val supabase = client() ?: return Result.failure(notConfigured())
+        return readResult { readStreak(supabase, pairId) }
+    }
+
+    private suspend fun readStreak(supabase: SupabaseClient, pairId: String): StreakInfo {
         val row = supabase.from("streaks").select {
             filter { eq("pair_id", pairId) }
         }.decodeSingleOrNull<StreakRow>() ?: return StreakInfo()
@@ -80,8 +92,9 @@ class SupabaseStreakRepository @Inject constructor() : StreakRepository {
         // HeartsRepository.recordRestore -> restore_streak, which
         // already updated the server streak row to the restored
         // length. Here we just re-read the authoritative row, so the
-        // UI shows the length the server actually restored.
-        return streak(pairId)
+        // UI shows the length the server actually restored. A failed
+        // re-read throws, as this write-shaped method always has.
+        return streak(pairId).getOrThrow()
     }
 }
 

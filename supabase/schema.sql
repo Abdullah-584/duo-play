@@ -345,6 +345,10 @@ grant execute on function public.join_pair(text) to authenticated;
 -- Rejects with 'get_or_create_active_match: not_authenticated',
 -- 'not_pair_member' or (defensively) 'no_active_match'. Returns
 -- TABLE(match_id uuid); the start row is mode 'ONLINE', 0-0, 'active'.
+-- Phase 7 (end of file) supersedes this with a wider return type;
+-- the DROP keeps a re-run of this whole file working, since CREATE
+-- OR REPLACE cannot change a function's return type.
+drop function if exists public.get_or_create_active_match(uuid, text);
 create or replace function public.get_or_create_active_match(p_pair_id uuid, p_game_type text)
 returns table (match_id uuid)
 language plpgsql
@@ -508,6 +512,8 @@ create policy matches_all on public.matches
     for all using (public.is_pair_member(pair_id))
     with check (public.is_pair_member(pair_id));
 
+-- Phase 7 (end of file) drops moves_all again and leaves only a
+-- select policy: submit_move is the only client write path.
 drop policy if exists moves_all on public.moves;
 create policy moves_all on public.moves
     for all using (public.is_pair_member(pair_id))
@@ -519,19 +525,23 @@ create policy moves_all on public.moves
 -- either member of the pair.
 drop policy if exists notes_all on public.notes;
 
+drop policy if exists notes_select on public.notes;
 create policy notes_select on public.notes
     for select using (public.is_pair_member(pair_id));
 
+drop policy if exists notes_insert on public.notes;
 create policy notes_insert on public.notes
     for insert with check (
         author_id = auth.uid()
         and public.is_pair_member(pair_id)
     );
 
+drop policy if exists notes_update on public.notes;
 create policy notes_update on public.notes
     for update using (public.is_pair_member(pair_id))
     with check (public.is_pair_member(pair_id));
 
+drop policy if exists notes_delete on public.notes;
 create policy notes_delete on public.notes
     for delete using (public.is_pair_member(pair_id));
 
@@ -540,19 +550,23 @@ create policy notes_delete on public.notes
 -- (messages_guard trigger below; reactions may still change).
 drop policy if exists messages_all on public.messages;
 
+drop policy if exists messages_select on public.messages;
 create policy messages_select on public.messages
     for select using (public.is_pair_member(pair_id));
 
+drop policy if exists messages_insert on public.messages;
 create policy messages_insert on public.messages
     for insert with check (
         sender_id = auth.uid()
         and public.is_pair_member(pair_id)
     );
 
+drop policy if exists messages_update on public.messages;
 create policy messages_update on public.messages
     for update using (public.is_pair_member(pair_id))
     with check (public.is_pair_member(pair_id));
 
+drop policy if exists messages_delete on public.messages;
 create policy messages_delete on public.messages
     for delete using (sender_id = auth.uid());
 
@@ -565,6 +579,7 @@ create policy streaks_all on public.streaks
 -- writes. Nothing in the app writes this table. Select-only here,
 -- plus a REVOKE in the Phase 3 section below.
 drop policy if exists daily_challenges_all on public.daily_challenges;
+drop policy if exists daily_challenges_select on public.daily_challenges;
 create policy daily_challenges_select on public.daily_challenges
     for select using (pair_id is null or public.is_pair_member(pair_id));
 
@@ -587,6 +602,7 @@ drop policy if exists hearts_transactions_update on public.hearts_transactions;
 -- Phase 3: themes_owned is read-only for the client; themes are
 -- bought through buy_theme. Select-only here, plus the REVOKE below.
 drop policy if exists themes_owned_all on public.themes_owned;
+drop policy if exists themes_owned_select on public.themes_owned;
 create policy themes_owned_select on public.themes_owned
     for select using (profile_id = auth.uid());
 
@@ -597,14 +613,17 @@ create policy themes_owned_select on public.themes_owned
 -- restore_streak); the status triggers below are the backstop for
 -- direct writes. Select-only here, plus the REVOKE below.
 drop policy if exists treat_requests_all on public.treat_requests;
+drop policy if exists treat_requests_select on public.treat_requests;
 create policy treat_requests_select on public.treat_requests
     for select using (public.is_pair_member(pair_id));
 
 drop policy if exists dare_requests_all on public.dare_requests;
+drop policy if exists dare_requests_select on public.dare_requests;
 create policy dare_requests_select on public.dare_requests
     for select using (public.is_pair_member(pair_id));
 
 drop policy if exists streak_restores_all on public.streak_restores;
+drop policy if exists streak_restores_select on public.streak_restores;
 create policy streak_restores_select on public.streak_restores
     for select using (public.is_pair_member(pair_id));
 
@@ -2936,3 +2955,1139 @@ $$;
 
 revoke execute on function public.claim_all_tasks_bonus(uuid, text) from public;
 grant execute on function public.claim_all_tasks_bonus(uuid, text) to authenticated;
+
+-- ==========================================================================
+-- Phase 7 (programme v2, Phase 2): realtime reliability — last_activity,
+-- submit_move (only moves write path), select-only moves policy,
+-- get_or_create_active_match resume/stale-abandon, start_new_match,
+-- finish_match, server_time.
+-- Identical to supabase/migration_phase7.sql (same objects, same order);
+-- a fresh install gets them from this file, a live project from the
+-- migration. See the migration file for the full documentation. This
+-- section supersedes the Phase 2/4 get_or_create_active_match above
+-- (return type changed, hence the DROP) and the moves_all policy in
+-- the policy section above (dropped in section 3 below).
+-- ==========================================================================
+
+-- ---------------------------------------------------------------------------
+-- 1. matches.last_activity + trigger.
+-- ---------------------------------------------------------------------------
+-- The column is added (and backfilled from played_at_epoch_ms) only
+-- when it does not exist yet, so re-running this file never rewrites
+-- live activity stamps. played_at_epoch_ms is the match start time
+-- for active rows and the result time for finished rows, which is
+-- the closest pre-Phase-7 approximation of "last activity": an
+-- active match untouched since before this migration therefore
+-- reads as stale and is abandoned by the 6-hour rule on next join,
+-- which is the intended behaviour. Rows with played_at_epoch_ms = 0
+-- (never stamped) keep the now() default.
+
+do $$
+begin
+    if not exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public'
+          and table_name = 'matches'
+          and column_name = 'last_activity'
+    ) then
+        alter table public.matches
+            add column last_activity timestamptz not null default now();
+        update public.matches
+        set last_activity = to_timestamp(played_at_epoch_ms / 1000.0)
+        where played_at_epoch_ms > 0;
+    end if;
+end $$;
+
+alter table public.matches
+    alter column last_activity set default now();
+
+-- Who created the match (get_or_create_active_match / start_new_match
+-- stamp auth.uid()). Null for pre-Phase-7 rows and local/bot rows.
+-- The Home invite filters started_by <> auth.uid() so returning Home
+-- mid-game does not banner your own game as "Partner started".
+alter table public.matches
+    add column if not exists started_by uuid
+        references public.profiles (id) on delete set null;
+
+-- Home invite reads "latest active match for this pair, activity
+-- within 10 minutes"; the partial unique index already covers the
+-- pair+game active lookup, this covers pair+status+recency.
+create index if not exists idx_matches_pair_status_activity
+    on public.matches (pair_id, status, last_activity desc);
+
+create or replace function public.touch_match_last_activity()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+    update public.matches m
+    set last_activity = now()
+    where m.id = new.match_id;
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_moves_last_activity on public.moves;
+create trigger trg_moves_last_activity
+    after insert on public.moves
+    for each row execute function public.touch_match_last_activity();
+
+-- ---------------------------------------------------------------------------
+-- 2. submit_move: the only client write path into moves.
+-- ---------------------------------------------------------------------------
+-- Rejects with 'submit_move: not_authenticated | not_pair_member |
+-- match_not_found | pair_mismatch | duplicate_id_conflict |
+-- match_not_active | invalid_id'. The match row is locked
+-- (SELECT ... FOR UPDATE) so a submit racing finish_match either
+-- lands before the finish (and counts) or sees the finished status
+-- (and is rejected, unless it is a duplicate retry). Null
+-- move_json / sequence / created_at are coalesced to the column
+-- defaults; p_id must be the client-generated UUID (idempotency
+-- key), so a null id is rejected rather than generated server-side.
+
+create or replace function public.submit_move(
+    p_id uuid,
+    p_match_id uuid,
+    p_pair_id uuid,
+    p_move_json jsonb,
+    p_sequence int,
+    p_created_at_epoch_ms bigint
+)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_me uuid := auth.uid();
+    v_match public.matches%rowtype;
+    v_existing public.moves%rowtype;
+begin
+    if v_me is null then
+        raise exception 'submit_move: not_authenticated';
+    end if;
+    if p_id is null then
+        raise exception 'submit_move: invalid_id';
+    end if;
+    if not public.is_pair_member(p_pair_id) then
+        raise exception 'submit_move: not_pair_member';
+    end if;
+
+    select m.* into v_match
+    from public.matches m
+    where m.id = p_match_id
+    for update;
+    if not found then
+        raise exception 'submit_move: match_not_found';
+    end if;
+    if v_match.pair_id <> p_pair_id then
+        raise exception 'submit_move: pair_mismatch';
+    end if;
+
+    -- Idempotency before the status check: a retry of an already
+    -- stored move is 'duplicate' even if the match has since
+    -- finished, so the client outbox can treat it as sent.
+    select mv.* into v_existing
+    from public.moves mv
+    where mv.id = p_id;
+    if found then
+        if v_existing.match_id = p_match_id
+           and v_existing.player_id = v_me then
+            return 'duplicate';
+        end if;
+        raise exception 'submit_move: duplicate_id_conflict';
+    end if;
+
+    if v_match.status <> 'active' then
+        raise exception 'submit_move: match_not_active';
+    end if;
+
+    begin
+        insert into public.moves
+            (id, match_id, pair_id, player_id, move_json, sequence, created_at_epoch_ms)
+        values
+            (p_id, p_match_id, p_pair_id, v_me,
+             coalesce(p_move_json, '{}'::jsonb),
+             coalesce(p_sequence, 0),
+             coalesce(p_created_at_epoch_ms,
+                      (extract(epoch from now()) * 1000)::bigint));
+    exception when unique_violation then
+        -- A concurrent submit of the same id won the race between
+        -- the check above and this insert; re-read and apply the
+        -- same duplicate rule.
+        select mv.* into v_existing
+        from public.moves mv
+        where mv.id = p_id;
+        if found
+           and v_existing.match_id = p_match_id
+           and v_existing.player_id = v_me then
+            return 'duplicate';
+        end if;
+        raise exception 'submit_move: duplicate_id_conflict';
+    end;
+
+    return 'inserted';
+end;
+$$;
+
+revoke execute on function public.submit_move(uuid, uuid, uuid, jsonb, int, bigint) from public, anon;
+grant execute on function public.submit_move(uuid, uuid, uuid, jsonb, int, bigint) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 3. Moves policies: select-only for pair members.
+-- ---------------------------------------------------------------------------
+-- Dropping moves_all and leaving only moves_select means RLS denies
+-- every direct INSERT/UPDATE/DELETE from authenticated (insert
+-- raises an RLS violation; update/delete match no visible rows).
+-- Realtime still delivers inserts to subscribers under the select
+-- policy, and submit_move writes as the definer.
+
+drop policy if exists moves_all on public.moves;
+drop policy if exists moves_select on public.moves;
+create policy moves_select on public.moves
+    for select using (public.is_pair_member(pair_id));
+
+-- ---------------------------------------------------------------------------
+-- 4. get_or_create_active_match: resume fresh, abandon stale (>6h).
+-- ---------------------------------------------------------------------------
+-- Same auth / member / archived checks and error codes as Phase 4
+-- ('get_or_create_active_match: not_authenticated |
+-- not_pair_member | pair_archived | no_active_match'), new return
+-- shape. The per-pair+game advisory lock serialises against
+-- start_new_match and against the other phone's get_or_create; the
+-- partial unique index + ON CONFLICT re-read from Phase 2/4 is kept
+-- as the backstop for writers that do not take the lock (direct
+-- matches inserts are still possible under matches_all).
+
+drop function if exists public.get_or_create_active_match(uuid, text);
+create function public.get_or_create_active_match(p_pair_id uuid, p_game_type text)
+returns table (match_id uuid, resumed boolean, move_count int)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_id uuid;
+    v_last_activity timestamptz;
+    v_archived bigint;
+    v_count int;
+begin
+    if auth.uid() is null then
+        raise exception 'get_or_create_active_match: not_authenticated';
+    end if;
+    if not public.is_pair_member(p_pair_id) then
+        raise exception 'get_or_create_active_match: not_pair_member';
+    end if;
+
+    select pr.archived_at_epoch_ms into v_archived
+    from public.pairs pr
+    where pr.id = p_pair_id;
+    if v_archived is not null then
+        raise exception 'get_or_create_active_match: pair_archived';
+    end if;
+
+    perform pg_advisory_xact_lock(
+        hashtextextended(p_pair_id::text || p_game_type, 0));
+
+    select m.id, m.last_activity into v_id, v_last_activity
+    from public.matches m
+    where m.pair_id = p_pair_id
+      and m.game_type = p_game_type
+      and m.status = 'active'
+    limit 1;
+
+    if v_id is not null
+       and v_last_activity >= now() - interval '6 hours' then
+        select count(*)::int into v_count
+        from public.moves mv
+        where mv.match_id = v_id;
+        return query select v_id, true, v_count;
+        return;
+    end if;
+
+    if v_id is not null then
+        -- Stale: nobody has moved in over 6 hours. Abandon it so
+        -- the fresh insert below does not hit the partial unique
+        -- index, and so stats/history never see it as a result.
+        update public.matches m
+        set status = 'abandoned'
+        where m.id = v_id;
+        v_id := null;
+    end if;
+
+    insert into public.matches
+        (pair_id, game_type, winner_id, score_one, score_two, played_at_epoch_ms, mode, status, started_by)
+    values
+        (p_pair_id, p_game_type, null, 0, 0, (extract(epoch from now()) * 1000)::bigint, 'ONLINE', 'active', auth.uid())
+    on conflict (pair_id, game_type) where status = 'active' do nothing
+    returning id into v_id;
+
+    if v_id is not null then
+        return query select v_id, false, 0;
+        return;
+    end if;
+
+    -- Lost a race against a writer that did not take the advisory
+    -- lock: join the active match it created instead of failing.
+    select m.id into v_id
+    from public.matches m
+    where m.pair_id = p_pair_id
+      and m.game_type = p_game_type
+      and m.status = 'active'
+    limit 1;
+    if v_id is null then
+        raise exception 'get_or_create_active_match: no_active_match';
+    end if;
+
+    select count(*)::int into v_count
+    from public.moves mv
+    where mv.match_id = v_id;
+    return query select v_id, true, v_count;
+    return;
+end;
+$$;
+
+revoke execute on function public.get_or_create_active_match(uuid, text) from public, anon;
+grant execute on function public.get_or_create_active_match(uuid, text) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 5. start_new_match: abandon current active, create fresh.
+-- ---------------------------------------------------------------------------
+-- Rejects with 'start_new_match: not_authenticated |
+-- not_pair_member | pair_archived | no_active_match'. Takes the
+-- same per-pair+game advisory lock as get_or_create_active_match.
+-- The abandon+insert pair retries a few times so a racing writer
+-- that does not take the lock (direct matches insert) cannot make
+-- it fail or leave its row as the "new" match: each retry abandons
+-- whatever active row appeared and inserts again.
+
+create or replace function public.start_new_match(p_pair_id uuid, p_game_type text)
+returns table (match_id uuid, resumed boolean, move_count int)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_id uuid;
+    v_archived bigint;
+    v_attempt int;
+begin
+    if auth.uid() is null then
+        raise exception 'start_new_match: not_authenticated';
+    end if;
+    if not public.is_pair_member(p_pair_id) then
+        raise exception 'start_new_match: not_pair_member';
+    end if;
+
+    select pr.archived_at_epoch_ms into v_archived
+    from public.pairs pr
+    where pr.id = p_pair_id;
+    if v_archived is not null then
+        raise exception 'start_new_match: pair_archived';
+    end if;
+
+    perform pg_advisory_xact_lock(
+        hashtextextended(p_pair_id::text || p_game_type, 0));
+
+    for v_attempt in 1..3 loop
+        update public.matches m
+        set status = 'abandoned'
+        where m.pair_id = p_pair_id
+          and m.game_type = p_game_type
+          and m.status = 'active';
+
+        insert into public.matches
+            (pair_id, game_type, winner_id, score_one, score_two, played_at_epoch_ms, mode, status, started_by)
+        values
+            (p_pair_id, p_game_type, null, 0, 0, (extract(epoch from now()) * 1000)::bigint, 'ONLINE', 'active', auth.uid())
+        on conflict (pair_id, game_type) where status = 'active' do nothing
+        returning id into v_id;
+
+        exit when v_id is not null;
+    end loop;
+
+    if v_id is null then
+        raise exception 'start_new_match: no_active_match';
+    end if;
+
+    return query select v_id, false, 0;
+    return;
+end;
+$$;
+
+revoke execute on function public.start_new_match(uuid, text) from public, anon;
+grant execute on function public.start_new_match(uuid, text) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 6. finish_match: result-once from either phone.
+-- ---------------------------------------------------------------------------
+-- Rejects with 'finish_match: not_authenticated | match_not_found |
+-- not_pair_member | invalid_winner'. Every table column reference
+-- is qualified with the table alias: status / winner_id /
+-- score_one / score_two are also this function's OUT column names,
+-- so bare references would be ambiguous in PL/pgSQL (error 42702,
+-- the Phase 6 claim_all_tasks_bonus bug). The advisory lock on the
+-- match id plus SELECT ... FOR UPDATE serialise the two phones'
+-- finish calls (and a racing submit_move) so exactly one caller
+-- writes the result and sees already_finished=false.
+
+create or replace function public.finish_match(
+    p_match_id uuid,
+    p_winner_id uuid,
+    p_score_one int,
+    p_score_two int
+)
+returns table (
+    status text,
+    winner_id uuid,
+    score_one int,
+    score_two int,
+    already_finished boolean
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_match public.matches%rowtype;
+    v_player_one uuid;
+    v_player_two uuid;
+    v_has_moves boolean;
+begin
+    if auth.uid() is null then
+        raise exception 'finish_match: not_authenticated';
+    end if;
+
+    perform pg_advisory_xact_lock(
+        hashtextextended(p_match_id::text, 0));
+
+    select m.* into v_match
+    from public.matches m
+    where m.id = p_match_id
+    for update;
+    if not found then
+        raise exception 'finish_match: match_not_found';
+    end if;
+    if not public.is_pair_member(v_match.pair_id) then
+        raise exception 'finish_match: not_pair_member';
+    end if;
+
+    select pr.player_one_id, pr.player_two_id
+    into v_player_one, v_player_two
+    from public.pairs pr
+    where pr.id = v_match.pair_id;
+
+    -- Winner must be null (draw) or one of the pair's players.
+    -- Written as explicit comparisons, not NOT IN: player_two_id
+    -- can be null, and x NOT IN (a, null) is null, not true.
+    if p_winner_id is not null
+       and p_winner_id <> v_player_one
+       and (v_player_two is null or p_winner_id <> v_player_two) then
+        raise exception 'finish_match: invalid_winner';
+    end if;
+
+    if v_match.status = 'finished' then
+        return query select v_match.status, v_match.winner_id,
+                            v_match.score_one, v_match.score_two, true;
+        return;
+    end if;
+
+    if v_match.status = 'abandoned' then
+        select exists (
+            select 1 from public.moves mv
+            where mv.match_id = p_match_id
+        ) into v_has_moves;
+        if not v_has_moves then
+            -- Nothing was played: leave the row exactly as it is.
+            return query select v_match.status, v_match.winner_id,
+                                v_match.score_one, v_match.score_two, true;
+            return;
+        end if;
+        -- Abandoned with moves falls through and records the
+        -- result like an active match (rematch abandoned it before
+        -- the result write landed).
+    end if;
+
+    update public.matches m
+    set winner_id = p_winner_id,
+        score_one = coalesce(p_score_one, 0),
+        score_two = coalesce(p_score_two, 0),
+        played_at_epoch_ms = (extract(epoch from now()) * 1000)::bigint,
+        last_activity = now(),
+        status = 'finished'
+    where m.id = p_match_id
+    returning m.* into v_match;
+
+    return query select v_match.status, v_match.winner_id,
+                        v_match.score_one, v_match.score_two, false;
+    return;
+end;
+$$;
+
+revoke execute on function public.finish_match(uuid, uuid, int, int) from public, anon;
+grant execute on function public.finish_match(uuid, uuid, int, int) to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 7. server_time: shared clock for the timed games.
+-- ---------------------------------------------------------------------------
+
+create or replace function public.server_time()
+returns timestamptz
+language sql
+stable
+as $$ select now() $$;
+
+revoke execute on function public.server_time() from public, anon;
+grant execute on function public.server_time() to authenticated;
+
+-- ==========================================================================
+-- Phase 8 (programme v2, Phase 3): anon EXECUTE audit, matches
+-- policy, economy claim guards (section 3).
+-- Identical in supabase/migration_phase8.sql and at the end of
+-- supabase/schema.sql. This section supersedes the matches_all policy
+-- created in the policy section above (dropped in section 2 below) and
+-- the EXECUTE grants left by every earlier section / migration.
+-- ==========================================================================
+
+-- ---------------------------------------------------------------------------
+-- 1. EXECUTE grants: no anon, no PUBLIC, on any public function.
+-- ---------------------------------------------------------------------------
+-- Revoking from PUBLIC alone is not enough (Supabase default
+-- privileges grant anon explicitly) and revoking from anon alone is
+-- not enough (Postgres grants PUBLIC by default), so every function
+-- revokes both. Authenticated is then granted back only where the
+-- signed-in client, an RLS policy, or a guard trigger needs it.
+
+-- 1a. Client RPCs and pure helpers: authenticated + service_role.
+revoke execute on function public.archive_pair(uuid) from public, anon;
+grant execute on function public.archive_pair(uuid) to authenticated, service_role;
+revoke execute on function public.award_match_hearts(uuid) from public, anon;
+grant execute on function public.award_match_hearts(uuid) to authenticated, service_role;
+revoke execute on function public.award_match_xp(uuid) from public, anon;
+grant execute on function public.award_match_xp(uuid) to authenticated, service_role;
+revoke execute on function public.award_milestone(uuid, int) from public, anon;
+grant execute on function public.award_milestone(uuid, int) to authenticated, service_role;
+revoke execute on function public.buy_theme(uuid, text) from public, anon;
+grant execute on function public.buy_theme(uuid, text) to authenticated, service_role;
+revoke execute on function public.claim_all_tasks_bonus(uuid, text) from public, anon;
+grant execute on function public.claim_all_tasks_bonus(uuid, text) to authenticated, service_role;
+revoke execute on function public.claim_daily(uuid, text, text, int) from public, anon;
+grant execute on function public.claim_daily(uuid, text, text, int) to authenticated, service_role;
+revoke execute on function public.delete_my_account() from public, anon;
+grant execute on function public.delete_my_account() to authenticated, service_role;
+revoke execute on function public.end_match(uuid, text) from public, anon;
+grant execute on function public.end_match(uuid, text) to authenticated, service_role;
+revoke execute on function public.finish_match(uuid, uuid, int, int) from public, anon;
+grant execute on function public.finish_match(uuid, uuid, int, int) to authenticated, service_role;
+revoke execute on function public.get_or_create_active_match(uuid, text) from public, anon;
+grant execute on function public.get_or_create_active_match(uuid, text) to authenticated, service_role;
+revoke execute on function public.join_pair(text) from public, anon;
+grant execute on function public.join_pair(text) to authenticated, service_role;
+revoke execute on function public.level_for_xp(int) from public, anon;
+grant execute on function public.level_for_xp(int) to authenticated, service_role;
+revoke execute on function public.record_streak_day(uuid) from public, anon;
+grant execute on function public.record_streak_day(uuid) to authenticated, service_role;
+revoke execute on function public.request_treat(uuid, text, text, int, text) from public, anon;
+grant execute on function public.request_treat(uuid, text, text, int, text) to authenticated, service_role;
+revoke execute on function public.respond_dare(uuid, text) from public, anon;
+grant execute on function public.respond_dare(uuid, text) to authenticated, service_role;
+revoke execute on function public.respond_treat(uuid, text) from public, anon;
+grant execute on function public.respond_treat(uuid, text) to authenticated, service_role;
+revoke execute on function public.restore_streak(uuid, text, int, int) from public, anon;
+grant execute on function public.restore_streak(uuid, text, int, int) to authenticated, service_role;
+revoke execute on function public.send_dare(uuid, text, int) from public, anon;
+grant execute on function public.send_dare(uuid, text, int) to authenticated, service_role;
+revoke execute on function public.server_time() from public, anon;
+grant execute on function public.server_time() to authenticated, service_role;
+revoke execute on function public.spend_hearts(uuid, int, text) from public, anon;
+grant execute on function public.spend_hearts(uuid, int, text) to authenticated, service_role;
+revoke execute on function public.start_new_match(uuid, text) from public, anon;
+grant execute on function public.start_new_match(uuid, text) to authenticated, service_role;
+revoke execute on function public.submit_move(uuid, uuid, uuid, jsonb, int, bigint) from public, anon;
+grant execute on function public.submit_move(uuid, uuid, uuid, jsonb, int, bigint) to authenticated, service_role;
+revoke execute on function public.xp_threshold_for_level(int) from public, anon;
+grant execute on function public.xp_threshold_for_level(int) to authenticated, service_role;
+
+-- 1b. Helpers evaluated as the signed-in user: is_pair_member runs
+-- inside RLS policies for the querying user, duoplay_internal_write
+-- is called by the SECURITY INVOKER guard triggers as the writing
+-- user. Both must stay executable by authenticated (and service_role,
+-- whose writes fire the same triggers); neither is needed pre-auth.
+revoke execute on function public.duoplay_internal_write() from public, anon;
+grant execute on function public.duoplay_internal_write() to authenticated, service_role;
+revoke execute on function public.is_pair_member(uuid) from public, anon;
+grant execute on function public.is_pair_member(uuid) to authenticated, service_role;
+
+-- 1c. Internal-only: no client role at all. apply_xp_gain and
+-- claim_daily (3-arg) are called only by SECURITY DEFINER economy
+-- functions (owner context — the 4-arg claim_daily overload calls
+-- the 3-arg one); the rest are trigger functions, and firing a
+-- trigger does not need EXECUTE on the trigger function.
+-- service_role keeps EXECUTE for server-side administration.
+revoke execute on function public.claim_daily(uuid, text, text) from public, anon, authenticated;
+grant execute on function public.claim_daily(uuid, text, text) to service_role;
+revoke execute on function public.apply_xp_gain(uuid, int) from public, anon, authenticated;
+grant execute on function public.apply_xp_gain(uuid, int) to service_role;
+revoke execute on function public.touch_match_last_activity() from public, anon, authenticated;
+grant execute on function public.touch_match_last_activity() to service_role;
+revoke execute on function public.trg_dare_requests_guard() from public, anon, authenticated;
+grant execute on function public.trg_dare_requests_guard() to service_role;
+revoke execute on function public.trg_messages_guard() from public, anon, authenticated;
+grant execute on function public.trg_messages_guard() to service_role;
+revoke execute on function public.trg_notes_guard() from public, anon, authenticated;
+grant execute on function public.trg_notes_guard() to service_role;
+revoke execute on function public.trg_pairs_guard() from public, anon, authenticated;
+grant execute on function public.trg_pairs_guard() to service_role;
+revoke execute on function public.trg_profiles_guard() from public, anon, authenticated;
+grant execute on function public.trg_profiles_guard() to service_role;
+revoke execute on function public.trg_treat_requests_guard() from public, anon, authenticated;
+grant execute on function public.trg_treat_requests_guard() to service_role;
+
+-- ---------------------------------------------------------------------------
+-- 2. matches: select + constrained finished-result insert only.
+-- ---------------------------------------------------------------------------
+-- Replaces matches_all (FOR ALL). The client paths that must keep
+-- working insert a FINISHED row for their own pair (LOCAL/BOT result,
+-- ONLINE result whose start row was never created); every other
+-- write goes through a SECURITY DEFINER function
+-- (get_or_create_active_match / start_new_match create the active
+-- row and stamp started_by, finish_match writes the result,
+-- end_match abandons). No UPDATE/DELETE policy remains, and the
+-- table privileges are revoked too, so a direct update/delete fails
+-- loudly with permission denied instead of matching 0 rows (the
+-- Phase 3 economy-table pattern; definer functions run as the owner
+-- and are unaffected). Anon loses all write privileges on the table;
+-- its SELECT grant is left in place but the select policy calls
+-- is_pair_member, which anon can no longer execute, so anon reads
+-- fail with permission denied rather than returning rows.
+
+drop policy if exists matches_all on public.matches;
+drop policy if exists matches_select on public.matches;
+create policy matches_select on public.matches
+    for select using (public.is_pair_member(pair_id));
+
+drop policy if exists matches_insert on public.matches;
+create policy matches_insert on public.matches
+    for insert with check (
+        public.is_pair_member(pair_id)
+        and status = 'finished'
+        and mode in ('LOCAL', 'BOT', 'ONLINE')
+        and score_one >= 0
+        and score_two >= 0
+        and started_by is null
+        and (
+            winner_id is null
+            or exists (
+                select 1 from public.pairs pr
+                where pr.id = pair_id
+                  and (pr.player_one_id = winner_id
+                       or pr.player_two_id = winner_id)
+            )
+        )
+    );
+
+drop policy if exists matches_update on public.matches;
+drop policy if exists matches_delete on public.matches;
+
+grant select, insert on public.matches to authenticated;
+revoke update, delete on public.matches from public, authenticated;
+revoke insert, update, delete on public.matches from anon;
+grant select, insert, update, delete on public.matches to service_role;
+
+-- ---------------------------------------------------------------------------
+-- 3. Economy claim guards.
+-- ---------------------------------------------------------------------------
+-- Redefinitions of the Phase 3/4/6 functions with the claim holes
+-- closed. Bodies are otherwise identical to the versions they
+-- replace (amounts, ledger reasons, error codes, idempotency
+-- indexes). CREATE OR REPLACE preserves the ACLs set in section 1;
+-- the revoke/grant after each function re-asserts them anyway so
+-- this section is safe to run on its own.
+
+-- 3a. claim_daily (3-arg): date window + exact daily kind.
+-- p_date must be today or yesterday (UTC current_date; yesterday is
+-- the midnight grace the client allows), and p_kind must name a
+-- real daily item for that date. Internal-only after section 1c:
+-- the 4-arg overload below is the client entry point.
+create or replace function public.claim_daily(p_pair_id uuid, p_kind text, p_date text)
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_me uuid := auth.uid();
+    v_amount int;
+    v_reason text;
+    v_date date;
+    v_now bigint := (extract(epoch from now()) * 1000)::bigint;
+begin
+    if v_me is null then
+        raise exception 'claim_daily: not_authenticated';
+    end if;
+    if not public.is_pair_member(p_pair_id) then
+        raise exception 'claim_daily: not_pair_member';
+    end if;
+    if p_date !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then
+        raise exception 'claim_daily: invalid_date';
+    end if;
+    begin
+        v_date := p_date::date;
+    exception when others then
+        raise exception 'claim_daily: invalid_date';
+    end;
+    if v_date < current_date - 1 or v_date > current_date then
+        raise exception 'claim_daily: invalid_date';
+    end if;
+
+    if p_kind = 'challenge' then
+        v_amount := 15;
+        v_reason := 'daily_challenge:' || p_date;
+    elsif p_kind ~ ('^task:daily-' || p_date || '-task-[123]$') then
+        v_amount := 5;
+        v_reason := 'daily_task:' || substring(p_kind from 6) || ':' || p_date;
+    else
+        raise exception 'claim_daily: invalid_kind';
+    end if;
+
+    perform set_config('duoplay.internal_write', 'on', true);
+
+    perform 1 from public.profiles where id = v_me for update;
+
+    insert into public.hearts_transactions
+        (profile_id, pair_id, amount, reason, match_id, created_at_epoch_ms)
+    values
+        (v_me, p_pair_id, v_amount, v_reason, null, v_now)
+    on conflict (profile_id, reason)
+        where reason like 'daily\_%' or reason like 'streak\_%'
+        do nothing;
+
+    if not found then
+        raise exception 'claim_daily: already_claimed';
+    end if;
+
+    update public.profiles
+    set hearts_balance = hearts_balance + v_amount
+    where id = v_me;
+
+    return (select hearts_balance from public.profiles where id = v_me);
+end;
+$$;
+
+revoke execute on function public.claim_daily(uuid, text, text) from public, anon, authenticated;
+grant execute on function public.claim_daily(uuid, text, text) to service_role;
+
+-- 3b. claim_daily (4-arg): exact derived XP.
+-- The amount is derived server-side with FNV-1a-32, mirroring
+-- EconomyServerRules.derivedDailyXpAmount in the client:
+--   challenge: 50 + 10 * (h % 11), h = fnv1a32(
+--       'duoplay:daily-xp:challenge:' || p_date)
+--   task N:    50 + 10 * (h % 6),  h = fnv1a32(
+--       'duoplay:daily-xp:task:' || N || ':' || p_date)
+-- Pinned vectors (2026-12-13): challenge 150, tasks 50 / 100 / 90.
+-- Membership is checked before the derivation so an outsider gets
+-- not_pair_member, not an XP oracle; the date window itself is
+-- enforced by the 3-arg function this calls (so a correct-amount
+-- claim for an out-of-window date fails invalid_date, a wrong
+-- amount fails invalid_xp first). SHIP TOGETHER with the client
+-- engine cutover to the derived amount — see the header ship note.
+create or replace function public.claim_daily(p_pair_id uuid, p_kind text, p_date text, p_xp int)
+returns table (hearts_balance int, xp_gained int, total_xp int, level int)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_me uuid := auth.uid();
+    v_balance int;
+    v_reason text;
+    v_seed text;
+    v_bytes bytea;
+    v_hash bigint;
+    v_i int;
+    v_expected int;
+    v_total_xp int;
+    v_now bigint := (extract(epoch from now()) * 1000)::bigint;
+begin
+    if v_me is null then
+        raise exception 'claim_daily: not_authenticated';
+    end if;
+    if not public.is_pair_member(p_pair_id) then
+        raise exception 'claim_daily: not_pair_member';
+    end if;
+
+    if p_kind = 'challenge' then
+        v_seed := 'duoplay:daily-xp:challenge:' || p_date;
+        v_reason := 'xp_daily_challenge:' || p_date;
+    elsif p_kind ~ ('^task:daily-' || p_date || '-task-[123]$') then
+        v_seed := 'duoplay:daily-xp:task:'
+            || substring(p_kind from length(p_kind)) || ':' || p_date;
+        v_reason := 'xp_daily_task:' || substring(p_kind from 6) || ':' || p_date;
+    else
+        raise exception 'claim_daily: invalid_kind';
+    end if;
+
+    -- FNV-1a-32 over the seed's UTF-8 bytes (the seed is ASCII).
+    -- bigint arithmetic: the multiply peaks below 2^32 * 16777619,
+    -- far inside bigint range; the mask keeps the low 32 bits,
+    -- exactly like the client's Long mask.
+    v_bytes := convert_to(v_seed, 'UTF8');
+    v_hash := 2166136261;
+    for v_i in 0 .. length(v_bytes) - 1 loop
+        v_hash := ((v_hash # get_byte(v_bytes, v_i)::bigint) * 16777619)
+            & 4294967295;
+    end loop;
+    v_expected := case when p_kind = 'challenge'
+        then 50 + 10 * (v_hash % 11)::int
+        else 50 + 10 * (v_hash % 6)::int
+    end;
+    if p_xp is distinct from v_expected then
+        raise exception 'claim_daily: invalid_xp';
+    end if;
+
+    -- The 3-arg claim_daily banks the hearts and enforces the date
+    -- window, the exact kind and once-per-day (raising
+    -- invalid_date / invalid_kind / already_claimed). Same
+    -- transaction, so the XP insert below rolls back with it on any
+    -- failure. This call runs as the definer/owner, which is why
+    -- revoking authenticated EXECUTE on the 3-arg overload (1c)
+    -- does not break it.
+    v_balance := public.claim_daily(p_pair_id, p_kind, p_date);
+
+    insert into public.xp_transactions
+        (profile_id, pair_id, amount, reason, match_id, created_at_epoch_ms)
+    values
+        (v_me, p_pair_id, p_xp, v_reason, null, v_now)
+    on conflict (profile_id, reason)
+        where reason like 'xp\_daily\_%' or reason like 'xp\_streak\_%'
+        do nothing;
+
+    if not found then
+        raise exception 'claim_daily: already_claimed';
+    end if;
+
+    v_total_xp := public.apply_xp_gain(v_me, p_xp);
+
+    return query select v_balance, p_xp, v_total_xp, public.level_for_xp(v_total_xp);
+    return;
+end;
+$$;
+
+revoke execute on function public.claim_daily(uuid, text, text, int) from public, anon;
+grant execute on function public.claim_daily(uuid, text, text, int) to authenticated, service_role;
+
+-- 3c. claim_all_tasks_bonus: same date window as claim_daily, and
+-- only the three real task ledger reasons for that date count
+-- (invented task ids can no longer be claimed at all after 3a, and
+-- any such rows farmed before this migration no longer unlock the
+-- bonus).
+create or replace function public.claim_all_tasks_bonus(p_pair_id uuid, p_date text)
+returns table (hearts_balance int, xp int)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_me uuid := auth.uid();
+    v_date date;
+    v_claimed_tasks int;
+    v_xp int;
+    v_new_xp int;
+    v_now bigint := (extract(epoch from now()) * 1000)::bigint;
+begin
+    if v_me is null then
+        raise exception 'claim_all_tasks_bonus: not_authenticated';
+    end if;
+    if not public.is_pair_member(p_pair_id) then
+        raise exception 'claim_all_tasks_bonus: not_pair_member';
+    end if;
+    if p_date !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then
+        raise exception 'claim_all_tasks_bonus: invalid_date';
+    end if;
+    begin
+        v_date := p_date::date;
+    exception when others then
+        raise exception 'claim_all_tasks_bonus: invalid_date';
+    end;
+    if v_date < current_date - 1 or v_date > current_date then
+        raise exception 'claim_all_tasks_bonus: invalid_date';
+    end if;
+
+    perform pg_advisory_xact_lock(hashtext('duoplay:bonus:' || p_pair_id::text));
+
+    if exists (
+        select 1 from public.hearts_transactions
+        where pair_id = p_pair_id
+          and reason = 'daily_all_tasks_bonus:' || p_date
+    ) then
+        raise exception 'claim_all_tasks_bonus: already_claimed';
+    end if;
+
+    select count(distinct reason)
+    into v_claimed_tasks
+    from public.hearts_transactions
+    where profile_id = v_me
+      and reason in (
+          'daily_task:daily-' || p_date || '-task-1:' || p_date,
+          'daily_task:daily-' || p_date || '-task-2:' || p_date,
+          'daily_task:daily-' || p_date || '-task-3:' || p_date
+      );
+
+    if v_claimed_tasks < 3 then
+        raise exception 'claim_all_tasks_bonus: not_all_tasks_claimed';
+    end if;
+
+    perform set_config('duoplay.internal_write', 'on', true);
+
+    select p.xp into v_xp
+    from public.profiles p where p.id = v_me for update;
+    if not found then
+        raise exception 'claim_all_tasks_bonus: profile_not_found';
+    end if;
+    insert into public.hearts_transactions
+        (profile_id, pair_id, amount, reason, match_id, created_at_epoch_ms)
+    values
+        (v_me, p_pair_id, 30, 'daily_all_tasks_bonus:' || p_date, null, v_now)
+    on conflict (profile_id, reason)
+        where reason like 'daily\_%' or reason like 'streak\_%'
+        do nothing;
+
+    if not found then
+        raise exception 'claim_all_tasks_bonus: already_claimed';
+    end if;
+
+    update public.profiles p
+    set hearts_balance = p.hearts_balance + 30
+    where p.id = v_me;
+
+    v_new_xp := public.apply_xp_gain(v_me, 50);
+
+    return query
+        select p.hearts_balance, p.xp
+        from public.profiles p
+        where p.id = v_me;
+    return;
+end;
+$$;
+
+revoke execute on function public.claim_all_tasks_bonus(uuid, text) from public, anon;
+grant execute on function public.claim_all_tasks_bonus(uuid, text) to authenticated, service_role;
+
+-- 3d. award_milestone: once per streak.
+-- The streak's start is last_played_date - (current_days - 1). A
+-- prior milestone ledger row for the caller dated on/after that
+-- start means this streak already paid the milestone, however many
+-- days past the threshold the streak now is. A claim from a
+-- previous, broken streak predates the new streak's start and does
+-- not block re-earning. Restore case: a streak restored across the
+-- missed day and then played today has current_days counting the
+-- restored day, so the computed start is one day later than the
+-- true first played day — still before any possible milestone
+-- claim date in this streak (the earliest claim is at the
+-- threshold day), and a first claim on the restore-jump day itself
+-- has no prior row in the window, so it pays.
+create or replace function public.award_milestone(p_pair_id uuid, p_days int)
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_me uuid := auth.uid();
+    v_amount int;
+    v_reason text;
+    v_now bigint := (extract(epoch from now()) * 1000)::bigint;
+    v_streak public.streaks%rowtype;
+    v_streak_start date;
+    v_xp_amount int;
+    v_xp_reason text;
+begin
+    if v_me is null then
+        raise exception 'award_milestone: not_authenticated';
+    end if;
+    if not public.is_pair_member(p_pair_id) then
+        raise exception 'award_milestone: not_pair_member';
+    end if;
+    if p_days not in (7, 30) then
+        raise exception 'award_milestone: invalid_days';
+    end if;
+
+    select * into v_streak
+    from public.streaks
+    where pair_id = p_pair_id;
+    if not found
+        or v_streak.current_days < p_days
+        or v_streak.last_played_date is distinct from to_char(current_date, 'YYYY-MM-DD') then
+        raise exception 'award_milestone: not_reached';
+    end if;
+
+    v_amount := case when p_days = 7 then 25 else 100 end;
+    v_reason := 'streak_' || p_days || ':' || to_char(current_date, 'YYYY-MM-DD');
+    v_xp_amount := case when p_days = 7 then 50 else 100 end;
+    v_xp_reason := 'xp_streak_' || p_days || ':' || to_char(current_date, 'YYYY-MM-DD');
+    v_streak_start := v_streak.last_played_date::date - (v_streak.current_days - 1);
+
+    perform set_config('duoplay.internal_write', 'on', true);
+
+    -- Lock the caller's profile before the once-per-streak check so
+    -- two concurrent claims from the same caller serialise and the
+    -- second sees the first's ledger row.
+    perform 1 from public.profiles where id = v_me for update;
+
+    if exists (
+        select 1 from public.hearts_transactions
+        where profile_id = v_me
+          and reason ~ ('^streak_' || p_days || ':[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          and split_part(reason, ':', 2)::date >= v_streak_start
+    ) then
+        raise exception 'award_milestone: already_claimed';
+    end if;
+
+    insert into public.hearts_transactions
+        (profile_id, pair_id, amount, reason, match_id, created_at_epoch_ms)
+    values
+        (v_me, p_pair_id, v_amount, v_reason, null, v_now)
+    on conflict (profile_id, reason)
+        where reason like 'daily\_%' or reason like 'streak\_%'
+        do nothing;
+
+    if not found then
+        raise exception 'award_milestone: already_claimed';
+    end if;
+
+    update public.profiles
+    set hearts_balance = hearts_balance + v_amount
+    where id = v_me;
+
+    insert into public.xp_transactions
+        (profile_id, pair_id, amount, reason, match_id, created_at_epoch_ms)
+    values
+        (v_me, p_pair_id, v_xp_amount, v_xp_reason, null, v_now)
+    on conflict (profile_id, reason)
+        where reason like 'xp\_daily\_%' or reason like 'xp\_streak\_%'
+        do nothing;
+
+    if found then
+        perform public.apply_xp_gain(v_me, v_xp_amount);
+    end if;
+
+    return (select hearts_balance from public.profiles where id = v_me);
+end;
+$$;
+
+revoke execute on function public.award_milestone(uuid, int) from public, anon;
+grant execute on function public.award_milestone(uuid, int) to authenticated, service_role;
+
+-- 3e. record_streak_day: a streak day must be backed by a finished
+-- match today. Ordering is safe on every client path:
+-- GameViewModel.recordMatch writes/finishes the match row first
+-- (LOCAL/BOT insert with played_at_epoch_ms = finish time, ONLINE
+-- finish_match stamps server time, ONLINE-no-start-row insert) and
+-- only then calls the streak rpc, so the finished row is already
+-- committed when this runs. Rejects with
+-- 'record_streak_day: no_finished_match_today' when the pair has no
+-- finished match with played_at_epoch_ms in today's UTC window.
+create or replace function public.record_streak_day(p_pair_id uuid)
+returns table (
+    current_days int,
+    longest_days int,
+    last_played_date text,
+    last_streak_days int
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_today text := to_char(current_date, 'YYYY-MM-DD');
+    v_today_start_ms bigint :=
+        (extract(epoch from (current_date::timestamp at time zone 'UTC')) * 1000)::bigint;
+    v_row public.streaks%rowtype;
+    v_gap int;
+    v_new_current int;
+    v_new_longest int;
+    v_new_last int;
+begin
+    if auth.uid() is null then
+        raise exception 'record_streak_day: not_authenticated';
+    end if;
+    if not public.is_pair_member(p_pair_id) then
+        raise exception 'record_streak_day: not_pair_member';
+    end if;
+    if not exists (
+        select 1 from public.matches
+        where pair_id = p_pair_id
+          and status = 'finished'
+          and played_at_epoch_ms >= v_today_start_ms
+          and played_at_epoch_ms < v_today_start_ms + 86400000
+    ) then
+        raise exception 'record_streak_day: no_finished_match_today';
+    end if;
+
+    perform pg_advisory_xact_lock(hashtext('duoplay:streak:' || p_pair_id::text));
+
+    select * into v_row
+    from public.streaks
+    where pair_id = p_pair_id
+    for update;
+
+    if not found then
+        insert into public.streaks
+            (pair_id, current_days, longest_days, last_played_date, last_streak_days)
+        values
+            (p_pair_id, 1, 1, v_today, 1)
+        returning * into v_row;
+    else
+        if v_row.last_played_date is null then
+            v_gap := null;
+        else
+            v_gap := (to_date(v_today, 'YYYY-MM-DD') - to_date(v_row.last_played_date, 'YYYY-MM-DD'))::int;
+        end if;
+
+        if v_gap = 0 then
+            v_new_current := v_row.current_days;
+            v_new_last := greatest(v_row.last_streak_days, v_row.current_days);
+        elsif v_gap = 1 then
+            v_new_current := v_row.current_days + 1;
+            v_new_last := v_new_current;
+        else
+            v_new_current := 1;
+            v_new_last := v_row.current_days;
+        end if;
+        v_new_longest := greatest(v_row.longest_days, v_new_current);
+
+        update public.streaks
+        set current_days = v_new_current,
+            longest_days = v_new_longest,
+            last_played_date = v_today,
+            last_streak_days = v_new_last
+        where pair_id = p_pair_id
+        returning * into v_row;
+    end if;
+
+    -- The pairs_guard trigger blocks direct pairs updates; this
+    -- definer function is a legal writer, so set the flag first.
+    -- (The Phase 4 original omitted this and only ever worked in
+    -- the one-transaction test harness, where an earlier server
+    -- function had left the flag on; a real PostgREST call, flag
+    -- off, failed at this update.)
+    perform set_config('duoplay.internal_write', 'on', true);
+
+    update public.pairs
+    set streak_days = v_row.current_days,
+        last_played_date = v_row.last_played_date
+    where id = p_pair_id;
+
+    return query select
+        v_row.current_days,
+        v_row.longest_days,
+        v_row.last_played_date,
+        v_row.last_streak_days;
+    return;
+end;
+$$;
+
+revoke execute on function public.record_streak_day(uuid) from public, anon;
+grant execute on function public.record_streak_day(uuid) to authenticated, service_role;

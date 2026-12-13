@@ -1,6 +1,6 @@
 // Top-level build file for DuoPlay.
 // Phase 1 toolchain (2026-12-11): AGP 9.1.1 / Gradle 9.3.1 / Kotlin 2.4.21 /
-// compileSdk + targetSdk 36, minSdk 26. AGP 9 has Kotlin built in, so there is
+// compileSdk 37, targetSdk 36, minSdk 26. AGP 9 has Kotlin built in, so there is
 // no org.jetbrains.kotlin.android plugin and no kotlin-kapt — Room and Hilt
 // use KSP 2.3.15. Requires Android Studio Panda 3 | 2025.3.3 (Patch 1
 // recommended): the official AGP/Studio table lists Panda 3 as supporting

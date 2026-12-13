@@ -25,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.heightIn
 import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.presentation.components.PrimaryButton
@@ -115,7 +116,7 @@ fun ResetPasswordScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
+                            .heightIn(min = 48.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         CircularProgressIndicator(color = colors.playerOne)

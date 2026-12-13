@@ -1,6 +1,7 @@
 package com.duoplay.app.data.repository
 
 import com.duoplay.app.data.local.AppDatabase
+import com.duoplay.app.data.local.LocalDataEpoch
 import com.duoplay.app.data.local.toDomain
 import com.duoplay.app.data.local.toEntity
 import com.duoplay.app.domain.engine.OnlineMatchRecorder
@@ -40,8 +41,21 @@ class LocalMatchRepository @Inject constructor(
 
     private val records = mutableListOf<MatchRecord>()
     private val loadedPairs = mutableSetOf<String>()
+    private var cacheEpoch: Long = LocalDataEpoch.generation
+
+    // Phase 3: sign-out/deletion wipes Room + bumps the epoch; drop
+    // the in-memory copy too so a previous user's history cannot show
+    // after an account switch in the same process.
+    private fun dropCacheIfEpochChanged() {
+        if (cacheEpoch != LocalDataEpoch.generation) {
+            records.clear()
+            loadedPairs.clear()
+            cacheEpoch = LocalDataEpoch.generation
+        }
+    }
 
     private suspend fun ensureLoaded(pairId: String) {
+        dropCacheIfEpochChanged()
         if (!loadedPairs.add(pairId)) return
         runCatching {
             val fromDb = db.matchDao().byPair(pairId).map { it.toDomain() }
@@ -57,6 +71,13 @@ class LocalMatchRepository @Inject constructor(
     }
 
     override suspend fun recordMatch(record: MatchRecord): Result<Unit> {
+        // First-writer-wins, same as updateMatchResult (Phase 3,
+        // programme v2): recordMatch used to upsert, so a retried
+        // write for the same match id could overwrite the stored
+        // result. GameViewModel now retries with a stable id, and
+        // the stored result is the one hearts/XP were paid from.
+        val existing = recordsFor(record.pairId).firstOrNull { it.id == record.id }
+        if (existing != null) return Result.success(Unit)
         upsert(record.copy(status = MATCH_STATUS_FINISHED))
         return Result.success(Unit)
     }
@@ -92,20 +113,23 @@ class LocalMatchRepository @Inject constructor(
     }
 
     /** Finished matches only (see the class doc): active and abandoned
-     * rows never appear in history. Newest first. */
-    override suspend fun recentMatches(pairId: String, limit: Int): List<MatchRecord> =
-        recordsFor(pairId)
-            .filter { it.status == MATCH_STATUS_FINISHED }
-            .sortedByDescending { it.playedAtEpochMs }
-            .take(limit)
+     * rows never appear in history. Newest first. Local reads always
+     * succeed (Phase 2 item 12). */
+    override suspend fun recentMatches(pairId: String, limit: Int): Result<List<MatchRecord>> =
+        Result.success(
+            recordsFor(pairId)
+                .filter { it.status == MATCH_STATUS_FINISHED }
+                .sortedByDescending { it.playedAtEpochMs }
+                .take(limit),
+        )
 
-    override suspend fun headToHead(pairId: String): HeadToHeadStats {
+    override suspend fun headToHead(pairId: String): Result<HeadToHeadStats> {
         val pair = pairingRepository.myPair()?.takeIf { it.id == pairId }
-        return headToHeadFrom(recordsFor(pairId), pair)
+        return Result.success(headToHeadFrom(recordsFor(pairId), pair))
     }
 
-    override suspend fun perGameStats(pairId: String): Map<GameType, GameStats> {
+    override suspend fun perGameStats(pairId: String): Result<Map<GameType, GameStats>> {
         val pair = pairingRepository.myPair()?.takeIf { it.id == pairId }
-        return perGameStatsFrom(recordsFor(pairId), pair)
+        return Result.success(perGameStatsFrom(recordsFor(pairId), pair))
     }
 }

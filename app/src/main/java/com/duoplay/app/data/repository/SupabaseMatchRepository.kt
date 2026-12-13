@@ -1,6 +1,7 @@
 package com.duoplay.app.data.repository
 
 import com.duoplay.app.core.util.SupabaseIdGuard
+import com.duoplay.app.core.util.readResult
 import com.duoplay.app.data.remote.SupabaseClientProvider
 import com.duoplay.app.data.remote.SupabaseConfig
 import com.duoplay.app.domain.engine.OnlineMatchRecorder
@@ -21,16 +22,15 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 /**
  * Supabase match history, backed by the public.matches table.
  *
  * Used only when [SupabaseConfig.isConfigured] is true (see [AppModule]).
  * When Supabase is unconfigured [recordMatch] fails gracefully with
- * [Result.failure] and the read methods return empty results instead of
- * crashing. Head-to-head and per-game stats are computed from the stored
+ * [Result.failure]; the reads are Result reads (Phase 2 item 12) —
+ * unconfigured, placeholder pair id, or a network/RLS error is
+ * [Result.failure], never an empty history. Head-to-head and per-game stats are computed from the stored
  * [MatchRecord]s; the winner is matched to player one / player two through
  * the current pair from [PairingRepository]. Reads count only finished
  * matches (status = 'finished', Phase 2): an active match has no result
@@ -42,8 +42,8 @@ import kotlinx.serialization.json.put
  * placeholder ("local", "player_one", ...) or whose winner id is a
  * local slot label ("ONE" / "TWO") is never sent to Supabase — the
  * tables use uuid foreign keys, so a placeholder would fail the
- * foreign key at best. Reads with a placeholder pair id return empty
- * results instead of querying.
+ * foreign key at best. Reads with a placeholder pair id fail instead
+ * of querying (callers gate on pairing).
  */
 @Singleton
 class SupabaseMatchRepository @Inject constructor(
@@ -55,11 +55,13 @@ class SupabaseMatchRepository @Inject constructor(
     private fun notConfigured(): IllegalStateException =
         IllegalStateException("Supabase is not configured. Add supabase.url and supabase.anonKey to local.properties.")
 
-    /** Parameters for the public.end_match rpc (see supabase/migration_phase2.sql). */
+    /** Parameters for the public.finish_match rpc (migration_phase7). */
     @Serializable
-    private data class EndMatchParams(
+    private data class FinishMatchParams(
         @SerialName("p_match_id") val matchId: String,
-        @SerialName("p_status") val status: String,
+        @SerialName("p_winner_id") val winnerId: String?,
+        @SerialName("p_score_one") val scoreOne: Int,
+        @SerialName("p_score_two") val scoreTwo: Int,
     )
 
     override suspend fun recordMatch(record: MatchRecord): Result<Unit> =
@@ -67,7 +69,17 @@ class SupabaseMatchRepository @Inject constructor(
             SupabaseIdGuard.requireReal(record.pairId, "pairId").getOrThrow()
             SupabaseIdGuard.requireRealWinnerId(record.winnerId).getOrThrow()
             val supabase = client() ?: throw notConfigured()
-            supabase.from("matches").insert(record)
+            // Idempotent per match id (Phase 3, programme v2): a
+            // retry after a lost response used to hit the primary
+            // key and fail forever, even though the result (and its
+            // awards) had landed. An existing finished row is left
+            // exactly as stored — first writer wins.
+            val existing = supabase.from("matches").select {
+                filter { eq("id", record.id) }
+            }.decodeSingleOrNull<MatchRecord>()
+            if (existing == null) {
+                supabase.from("matches").insert(record)
+            }
             Unit
         }
 
@@ -115,23 +127,24 @@ class SupabaseMatchRepository @Inject constructor(
             if (existing == null) {
                 supabase.from("matches").insert(record)
             } else {
-                supabase.from("matches").update(buildJsonObject {
-                    put("winner_id", record.winnerId)
-                    put("score_one", record.scoreOne)
-                    put("score_two", record.scoreTwo)
-                    put("played_at_epoch_ms", record.playedAtEpochMs)
-                }) {
-                    filter { eq("id", record.id) }
-                }
+                // Phase 3 / migration_phase8: direct UPDATE on matches
+                // is revoked; finish_match (SECURITY DEFINER) writes
+                // the result idempotently, first finisher wins.
+                supabase.postgrest.rpc(
+                    "finish_match",
+                    FinishMatchParams(record.id, record.winnerId, record.scoreOne, record.scoreTwo),
+                )
             }
-            supabase.postgrest.rpc("end_match", EndMatchParams(record.id, "finished"))
             Unit
         }
 
-    override suspend fun recentMatches(pairId: String, limit: Int): List<MatchRecord> {
-        if (SupabaseIdGuard.isPlaceholder(pairId)) return emptyList()
-        val supabase = client() ?: return emptyList()
-        return runCatching {
+    private fun placeholderPair(): IllegalStateException =
+        IllegalStateException("pairId is a placeholder id; pair first instead of reading match history for it.")
+
+    override suspend fun recentMatches(pairId: String, limit: Int): Result<List<MatchRecord>> {
+        if (SupabaseIdGuard.isPlaceholder(pairId)) return Result.failure(placeholderPair())
+        val supabase = client() ?: return Result.failure(notConfigured())
+        return readResult {
             supabase.from("matches").select {
                 filter {
                     eq("pair_id", pairId)
@@ -140,29 +153,29 @@ class SupabaseMatchRepository @Inject constructor(
                 order("played_at_epoch_ms", Order.DESCENDING)
                 limit(limit.toLong())
             }.decodeList<MatchRecord>()
-        }.getOrDefault(emptyList())
+        }
     }
 
-    private suspend fun allMatches(pairId: String): List<MatchRecord> {
-        if (SupabaseIdGuard.isPlaceholder(pairId)) return emptyList()
-        val supabase = client() ?: return emptyList()
-        return runCatching {
+    private suspend fun allMatches(pairId: String): Result<List<MatchRecord>> {
+        if (SupabaseIdGuard.isPlaceholder(pairId)) return Result.failure(placeholderPair())
+        val supabase = client() ?: return Result.failure(notConfigured())
+        return readResult {
             supabase.from("matches").select {
                 filter {
                     eq("pair_id", pairId)
                     eq("status", "finished")
                 }
             }.decodeList<MatchRecord>()
-        }.getOrDefault(emptyList())
+        }
     }
 
-    override suspend fun headToHead(pairId: String): HeadToHeadStats {
+    override suspend fun headToHead(pairId: String): Result<HeadToHeadStats> {
         val pair = pairingRepository.myPair()?.takeIf { it.id == pairId }
-        return headToHeadFrom(allMatches(pairId), pair)
+        return allMatches(pairId).map { headToHeadFrom(it, pair) }
     }
 
-    override suspend fun perGameStats(pairId: String): Map<GameType, GameStats> {
+    override suspend fun perGameStats(pairId: String): Result<Map<GameType, GameStats>> {
         val pair = pairingRepository.myPair()?.takeIf { it.id == pairId }
-        return perGameStatsFrom(allMatches(pairId), pair)
+        return allMatches(pairId).map { perGameStatsFrom(it, pair) }
     }
 }

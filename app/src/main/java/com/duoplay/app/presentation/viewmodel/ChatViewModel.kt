@@ -2,7 +2,9 @@ package com.duoplay.app.presentation.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.duoplay.app.core.util.ChatMessageMerge
+import com.duoplay.app.core.util.ChatOptimisticMerge
+import com.duoplay.app.core.util.ChatSendStatus
+import com.duoplay.app.core.util.ChatUiMessage
 import com.duoplay.app.core.util.ChatUnread
 import com.duoplay.app.data.local.PreferencesStore
 import com.duoplay.app.domain.model.ChatMessage
@@ -22,12 +24,31 @@ import javax.inject.Inject
 
 data class ChatUiState(
     val loading: Boolean = true,
-    val messages: List<ChatMessage> = emptyList(),
+    /** Shown messages, oldest first, each with its delivery state. */
+    val messages: List<ChatUiMessage> = emptyList(),
     val pairId: String? = null,
     val myId: String = "",
+    /** Live-feed failure (disconnect / subscribe), shown with Dismiss. */
     val error: String? = null,
-    /** Text of the last message whose send failed, kept so it can be retried (see [ChatViewModel.retryFailedMessage]). */
-    val failedMessage: String? = null,
+    /**
+     * True when the initial history page could not be loaded
+     * (Phase 2 item 12): the screen shows "Couldn't load — Retry"
+     * instead of an empty chat. Retry is [ChatViewModel.refresh].
+     */
+    val loadError: Boolean = false,
+    /**
+     * True when an older-history page failed to load; the loaded
+     * messages stay, and Retry re-runs [ChatViewModel.loadOlder].
+     */
+    val olderLoadError: Boolean = false,
+    /** True while an older-history page is loading. */
+    val loadingOlder: Boolean = false,
+    /**
+     * True when older history may exist beyond the oldest loaded
+     * message. Starts true; a short or fully-overlapping page (or an
+     * empty chat) turns it false.
+     */
+    val hasMoreOlder: Boolean = true,
     /** True when Supabase is configured (online chat needs a pair). */
     val onlineConfigured: Boolean = false,
     /**
@@ -46,15 +67,18 @@ data class ChatUiState(
 )
 
 /**
- * Live chat (Phase 2 workstream 4): the screen collects
- * [ChatRepository.observeMessages], which emits the stored messages
- * first and then every new message as it arrives — so the partner's
- * messages appear with no manual refresh, on both devices. The list is
- * merged with [ChatMessageMerge], which dedupes by message id: a message
- * sent on this device arrives twice (once when sent, once as the
- * Realtime echo), and must appear exactly once. [sendMessage] therefore
- * no longer re-reads the whole list after sending; the echo comes
- * through the live stream.
+ * Live chat (Phase 2 item 11): the screen collects
+ * [ChatRepository.observeMessages], which emits the latest page first
+ * and then every new message as it arrives — so the partner's
+ * messages appear with no manual refresh, on both devices.
+ *
+ * Sending is optimistic: the bubble appears immediately as
+ * [ChatSendStatus.Pending], flips to Sent when the send succeeds or
+ * the Realtime echo arrives (merged by id through
+ * [ChatOptimisticMerge], so it appears exactly once), and to Failed
+ * when the send fails — tap-to-retry resends the same id, which the
+ * server treats as a duplicate-is-success if the first attempt
+ * actually landed. Older history pages in with [loadOlder].
  */
 @HiltViewModel
 class ChatViewModel @Inject constructor(
@@ -72,6 +96,9 @@ class ChatViewModel @Inject constructor(
 
     /** The live presence subscription; restarted by [refresh]. */
     private var presenceJob: Job? = null
+
+    /** The in-flight older-page load, so scroll triggers cannot stack. */
+    private var loadOlderJob: Job? = null
 
     /**
      * Whether the Chat screen is currently in the foreground (set by
@@ -109,16 +136,21 @@ class ChatViewModel @Inject constructor(
 
     /**
      * Advances the per-pair chat-read watermark to the newest loaded
-     * message (v1.19 Fix 1, [ChatUnread.latestReadWatermark]). The
-     * watermark only moves forward, and a write only happens when it
-     * actually advances. A failed write is swallowed: the dot may
-     * show once more, but chat itself must never break over a
-     * bookkeeping write.
+     * message (v1.19 Fix 1, [ChatUnread.latestReadWatermark]). Only
+     * server-known (Sent) messages count: an own Pending/Failed
+     * bubble must not push the watermark past a partner message that
+     * was sent earlier but arrives later. The watermark only moves
+     * forward, and a write only happens when it actually advances. A
+     * failed write is swallowed: the dot may show once more, but chat
+     * itself must never break over a bookkeeping write.
      */
     private suspend fun markReadUpToCurrent() {
         val pairId = _state.value.pairId ?: return
+        val sentMessages = _state.value.messages
+            .filter { it.status == ChatSendStatus.Sent }
+            .map { it.message }
         val watermark = ChatUnread.latestReadWatermark(
-            _state.value.messages,
+            sentMessages,
             lastMarkedReadEpochMs,
         )
         if (watermark > lastMarkedReadEpochMs) {
@@ -132,44 +164,79 @@ class ChatViewModel @Inject constructor(
      * once at startup and again whenever the pair may have changed
      * (for example after pairing): the old subscription is cancelled,
      * which unsubscribes its Realtime channel, and a fresh one is
-     * opened for the new pair id.
+     * opened for the new pair id. Loaded messages (including paged-in
+     * history and Pending/Failed bubbles) survive a same-pair
+     * refresh and merge with the re-emitted latest page by id; a
+     * different pair starts from an empty list.
      */
     fun refresh() {
         observeJob?.cancel()
         presenceJob?.cancel()
+        loadOlderJob?.cancel()
         observeJob = viewModelScope.launch {
-            // A fresh subscription supersedes any earlier send
-            // failure: clear both together so the error and the kept
-            // failed text never disagree.
-            _state.update { it.copy(loading = true, error = null, failedMessage = null) }
-            val pair = pairingRepository.myPair()
-            val pairId = pair?.id ?: "local"
-            val profile = authRepository.currentProfile()
-            val onlineConfigured = authRepository.isConfigured()
             _state.update {
-                it.copy(
+                it.copy(loading = true, error = null, loadError = false, olderLoadError = false)
+            }
+            // The pair/profile/watermark reads sit outside the
+            // collect try below; a failure here used to escape the
+            // launch (crash) or leave loading=true forever. Contain
+            // it as the initial load failure it is.
+            val pair: com.duoplay.app.domain.model.Pair?
+            val profile: com.duoplay.app.domain.model.Profile?
+            try {
+                pair = pairingRepository.myPair()
+                profile = authRepository.currentProfile()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(loading = false, loadError = true) }
+                return@launch
+            }
+            val pairId = pair?.id ?: "local"
+            val onlineConfigured = authRepository.isConfigured()
+            _state.update { current ->
+                val samePair = current.pairId == pairId
+                current.copy(
                     pairId = pairId,
                     myId = profile?.id.orEmpty(),
                     onlineConfigured = onlineConfigured,
                     // An archived pair counts as unpaired for NEW
                     // messages: the composer is hidden, but the pair id
                     // above still loads this pair's message history.
-                    needsPairing = onlineConfigured &&
+                    // Online with no readable profile, "no pair"
+                    // cannot be trusted (myPair also returns null
+                    // when its read fails): that is a load error
+                    // with Retry, not a pairing prompt. Offline a
+                    // null pair/profile is legitimate local state.
+                    loadError = onlineConfigured && profile == null,
+                    needsPairing = onlineConfigured && profile != null &&
                         (pair == null || pair.archivedAtEpochMs != null),
+                    messages = if (samePair) current.messages else emptyList(),
+                    hasMoreOlder = if (samePair) current.hasMoreOlder else true,
+                    loadingOlder = false,
                 )
             }
             // The watermark already stored for this pair, so the first
             // mark after opening only writes when something newer
             // arrived. (Re)starts from the stored value on every
             // refresh: a new pair id means a fresh watermark.
-            lastMarkedReadEpochMs = preferencesStore.getChatLastRead(pairId)
+            lastMarkedReadEpochMs = runCatching {
+                preferencesStore.getChatLastRead(pairId)
+            }.getOrDefault(0L)
+            if (onlineConfigured && profile == null) {
+                _state.update { it.copy(loading = false) }
+                return@launch
+            }
             startPresence(pair?.takeIf { it.archivedAtEpochMs == null }?.id)
+            var sawAnyMessage = false
             try {
                 chatRepository.observeMessages(pairId).collect { message ->
+                    sawAnyMessage = true
                     _state.update { current ->
                         current.copy(
                             loading = false,
-                            messages = ChatMessageMerge.merge(current.messages, message),
+                            loadError = false,
+                            messages = ChatOptimisticMerge.applyServer(current.messages, message),
                         )
                     }
                     // Live arrival while the user is looking at the
@@ -186,7 +253,7 @@ class ChatViewModel @Inject constructor(
                 // silently going quiet.
                 _state.update { current ->
                     if (current.needsPairing) {
-                        current.copy(loading = false)
+                        current.copy(loading = false, hasMoreOlder = false)
                     } else {
                         current.copy(
                             loading = false,
@@ -199,12 +266,62 @@ class ChatViewModel @Inject constructor(
                 // ViewModel was cleared: not an error.
                 throw e
             } catch (e: Exception) {
-                _state.update {
-                    it.copy(
-                        loading = false,
-                        error = "Live chat is unavailable right now. Your sent messages are saved.",
+                // Nothing ever loaded: this is the initial-page load
+                // failure — "Couldn't load — Retry", not an empty
+                // chat (Phase 2 item 12). Messages already on screen
+                // stay; that is a live-feed failure instead.
+                _state.update { current ->
+                    if (!sawAnyMessage && current.messages.none { it.status == ChatSendStatus.Sent }) {
+                        current.copy(loading = false, loadError = true)
+                    } else {
+                        current.copy(
+                            loading = false,
+                            error = "Live chat is unavailable right now. Your sent messages are saved.",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Loads the next older page of history and prepends it (merged by
+     * id, so the boundary overlap dedupes). Triggered by the screen
+     * when the list nears the top; safe to call repeatedly — an
+     * in-flight load, no pair, or no more history makes it a no-op.
+     * A failure keeps the loaded messages and sets
+     * [ChatUiState.olderLoadError] for the Retry banner.
+     */
+    fun loadOlder() {
+        val current = _state.value
+        if (current.loadingOlder || !current.hasMoreOlder || current.needsPairing) return
+        val pairId = current.pairId ?: return
+        val oldest = ChatOptimisticMerge.oldestSentEpochMs(current.messages) ?: run {
+            _state.update { it.copy(hasMoreOlder = false) }
+            return
+        }
+        loadOlderJob?.cancel()
+        loadOlderJob = viewModelScope.launch {
+            _state.update { it.copy(loadingOlder = true, olderLoadError = false) }
+            // Strictly-before cursor, plus the boundary millisecond:
+            // messages sharing the oldest loaded millisecond are
+            // re-read and deduped by id instead of skipped forever.
+            val result = chatRepository.messagesPage(pairId, oldest + 1, PAGE_SIZE)
+            result.onSuccess { page ->
+                _state.update { state ->
+                    val merged = ChatOptimisticMerge.applyServerAll(state.messages, page)
+                    state.copy(
+                        loadingOlder = false,
+                        messages = merged,
+                        // A short page is the start of history; a full
+                        // page that added nothing is all boundary
+                        // overlap, so paging further cannot progress.
+                        hasMoreOlder = page.size >= PAGE_SIZE &&
+                            merged.size > state.messages.size,
                     )
                 }
+            }.onFailure {
+                _state.update { it.copy(loadingOlder = false, olderLoadError = true) }
             }
         }
     }
@@ -222,11 +339,13 @@ class ChatViewModel @Inject constructor(
                 _state.update { it.copy(partnerOnline = false) }
                 return@launch
             }
-            runCatching {
+            try {
                 pairingRepository.observePartnerOnline(pairId).collect { online ->
                     _state.update { it.copy(partnerOnline = online) }
                 }
-            }.onFailure {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 _state.update { it.copy(partnerOnline = false) }
             }
         }
@@ -235,14 +354,11 @@ class ChatViewModel @Inject constructor(
     }
 
     /**
-     * Sends [text] as a chat message. A failed send is never dropped
-     * silently (Phase 4): the error is shown in [ChatUiState.error]
-     * and the text is kept in [ChatUiState.failedMessage], so the
-     * user can retry it with [retryFailedMessage] instead of losing
-     * what they typed. On success any earlier send failure is
-     * cleared. The message appears through the live stream (Realtime
-     * echo online, shared flow offline) and is merged by id, so it
-     * appears exactly once — no refresh() here.
+     * Sends [text] optimistically: the Pending bubble is inserted
+     * immediately, then the send runs. Success flips it to Sent (the
+     * Realtime echo, whenever it arrives, dedupes by id); failure
+     * flips it to Failed in place — the text is never lost and
+     * [retryMessage] resends the same id.
      */
     fun sendMessage(text: String) {
         val trimmed = text.trim()
@@ -250,48 +366,70 @@ class ChatViewModel @Inject constructor(
         // No pair online: there is no real pair id to send to, so do
         // not attempt the call (the Supabase guard would reject it).
         if (_state.value.needsPairing) return
+        // Online with no readable profile (load-error state) there
+        // is no sender id to send as; Retry reloads first.
+        if (_state.value.onlineConfigured && _state.value.myId.isBlank()) return
+        val message = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            pairId = _state.value.pairId ?: "local",
+            senderId = _state.value.myId,
+            text = trimmed,
+            reaction = null,
+            sentAtEpochMs = System.currentTimeMillis(),
+        )
+        _state.update { current ->
+            current.copy(messages = ChatOptimisticMerge.addPending(current.messages, message))
+        }
+        deliver(message)
+    }
+
+    /**
+     * Retries a Failed bubble: flips it back to Pending and resends
+     * the SAME message id, so if the first attempt actually landed
+     * the server duplicate is success and the message still appears
+     * exactly once on both phones.
+     */
+    fun retryMessage(id: String) {
+        val failed = _state.value.messages
+            .firstOrNull { it.id == id && it.status == ChatSendStatus.Failed }
+            ?: return
+        _state.update { current ->
+            current.copy(messages = ChatOptimisticMerge.markPending(current.messages, id))
+        }
+        deliver(failed.message)
+    }
+
+    private fun deliver(message: ChatMessage) {
         viewModelScope.launch {
-            val pairId = _state.value.pairId ?: "local"
-            val message = ChatMessage(
-                id = UUID.randomUUID().toString(),
-                pairId = pairId,
-                senderId = _state.value.myId,
-                text = trimmed,
-                reaction = null,
-                sentAtEpochMs = System.currentTimeMillis(),
-            )
             val result = chatRepository.sendMessage(message)
             result.onSuccess {
-                _state.update { it.copy(error = null, failedMessage = null) }
-            }.onFailure { error ->
-                _state.update {
-                    it.copy(
-                        error = error.message?.takeIf { msg -> msg.isNotBlank() }
-                            ?: "Couldn't send your message. Check your connection and try again.",
-                        failedMessage = trimmed,
+                _state.update { current ->
+                    current.copy(
+                        messages = ChatOptimisticMerge.markSent(current.messages, message.id),
+                    )
+                }
+            }.onFailure {
+                _state.update { current ->
+                    current.copy(
+                        messages = ChatOptimisticMerge.markFailed(current.messages, message.id),
                     )
                 }
             }
         }
     }
 
-    /**
-     * Re-sends the message kept by a failed [sendMessage]. A second
-     * failure keeps the text and updates the error, so the user can
-     * keep retrying; a success clears both.
-     */
-    fun retryFailedMessage() {
-        val failed = _state.value.failedMessage ?: return
-        sendMessage(failed)
-    }
-
-    /** Clears a send / live-feed error (and any kept failed text). */
+    /** Clears a live-feed error. Failed bubbles keep their own retry. */
     fun clearError() {
-        _state.update { it.copy(error = null, failedMessage = null) }
+        _state.update { it.copy(error = null) }
     }
 
     /** Quick reactions are sent as short text messages from the fixed set. */
     fun sendQuickReaction(label: String) {
         sendMessage(label)
+    }
+
+    companion object {
+        /** History page size; matches the repository default. */
+        const val PAGE_SIZE = 50
     }
 }

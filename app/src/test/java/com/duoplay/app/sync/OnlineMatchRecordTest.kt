@@ -59,22 +59,24 @@ class OnlineMatchRecordTest {
             rows.add(record)
         }
 
-        override suspend fun recentMatches(pairId: String, limit: Int): List<MatchRecord> =
-            rows.filter { it.pairId == pairId }
-                .sortedByDescending { it.playedAtEpochMs }
-                .take(limit)
+        override suspend fun recentMatches(pairId: String, limit: Int): Result<List<MatchRecord>> =
+            Result.success(
+                rows.filter { it.pairId == pairId }
+                    .sortedByDescending { it.playedAtEpochMs }
+                    .take(limit),
+            )
 
-        override suspend fun headToHead(pairId: String): HeadToHeadStats {
+        override suspend fun headToHead(pairId: String): Result<HeadToHeadStats> {
             val mine = rows.filter { it.pairId == pairId }
-            return HeadToHeadStats(
+            return Result.success(HeadToHeadStats(
                 winsOne = mine.count { it.winnerId == "player-one" },
                 winsTwo = mine.count { it.winnerId == "player-two" },
                 draws = mine.count { it.winnerId == null },
                 totalGames = mine.size,
-            )
+            ))
         }
 
-        override suspend fun perGameStats(pairId: String): Map<GameType, GameStats> {
+        override suspend fun perGameStats(pairId: String): Result<Map<GameType, GameStats>> {
             val result = mutableMapOf<GameType, GameStats>()
             for (record in rows.filter { it.pairId == pairId }) {
                 val current = result[record.gameType] ?: GameStats()
@@ -84,7 +86,7 @@ class OnlineMatchRecordTest {
                     else -> current.copy(draws = current.draws + 1)
                 }
             }
-            return result
+            return Result.success(result)
         }
     }
 
@@ -149,8 +151,8 @@ class OnlineMatchRecordTest {
         assertEquals(0, score.draws)
         assertEquals(0, score.losses)
         assertEquals(1, score.totalGames)
-        assertEquals(1, matches.headToHead("pair-1").totalGames)
-        assertEquals(0, matches.headToHead("pair-1").draws)
+        assertEquals(1, matches.headToHead("pair-1").getOrThrow().totalGames)
+        assertEquals(0, matches.headToHead("pair-1").getOrThrow().draws)
     }
 
     @Test
@@ -160,7 +162,7 @@ class OnlineMatchRecordTest {
         val score = ScoreboardEngine.playerScore(matches.rows, pair, "player-one")
         assertEquals(1, score.draws)
         assertEquals(1, score.totalGames)
-        assertEquals(1, matches.headToHead("pair-1").draws)
+        assertEquals(1, matches.headToHead("pair-1").getOrThrow().draws)
     }
 
     @Test
@@ -172,7 +174,7 @@ class OnlineMatchRecordTest {
         assertEquals(listOf("match-1", "match-2"), matches.rows.map { it.id }.sorted())
         assertEquals("player-one", matches.rows.first { it.id == "match-1" }.winnerId)
         assertEquals("player-two", matches.rows.first { it.id == "match-2" }.winnerId)
-        val headToHead = matches.headToHead("pair-1")
+        val headToHead = matches.headToHead("pair-1").getOrThrow()
         assertEquals(2, headToHead.totalGames)
         assertEquals(0, headToHead.draws)
         assertEquals(1, headToHead.winsOne)
@@ -241,8 +243,8 @@ class OnlineMatchRecordTest {
         matches.recordMatch(finishedRecord("player-one", 2, 0).copy(id = "local-1", mode = GameMode.LOCAL))
         matches.recordMatch(finishedRecord(null, 1, 1).copy(id = "bot-1", mode = GameMode.BOT))
         assertEquals(2, matches.rows.size)
-        assertEquals(1, matches.headToHead("pair-1").draws)
-        assertEquals(1, matches.headToHead("pair-1").winsOne)
+        assertEquals(1, matches.headToHead("pair-1").getOrThrow().draws)
+        assertEquals(1, matches.headToHead("pair-1").getOrThrow().winsOne)
     }
 
     @Test

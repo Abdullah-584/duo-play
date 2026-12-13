@@ -7,6 +7,10 @@ import com.duoplay.app.domain.model.ChatMessage
  * no Android imports, so it is unit-tested with standalone kotlinc +
  * JUnit.
  *
+ * Superseded for the chat screen by [ChatOptimisticMerge] (Phase 2
+ * item 11), which also carries Pending/Sent/Failed state; this
+ * plain-list merge remains for callers that only need dedupe.
+ *
  * A message sent on this device arrives twice: once when it is sent and
  * once as the Realtime echo of the stored row (Supabase), or once from
  * the stored list and once from the live flow (local). Both paths carry

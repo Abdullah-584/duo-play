@@ -41,6 +41,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -72,6 +73,7 @@ import com.duoplay.app.domain.model.winnerSlot
 import com.duoplay.app.presentation.components.CrownBadge
 import com.duoplay.app.presentation.components.DarkCard
 import com.duoplay.app.presentation.components.HeartsPill
+import com.duoplay.app.presentation.components.LoadErrorBanner
 import com.duoplay.app.presentation.components.RefHeader
 import com.duoplay.app.presentation.components.SegmentedControl
 import com.duoplay.app.presentation.viewmodel.HeartsViewModel
@@ -104,6 +106,7 @@ fun StatsScreen(
     heartsViewModel: HeartsViewModel = hiltViewModel(),
     homeViewModel: HomeViewModel = hiltViewModel(),
 ) {
+    val context = LocalContext.current
     val state by viewModel.state.collectAsState()
     val heartsState by heartsViewModel.state.collectAsState()
     val homeState by homeViewModel.state.collectAsState()
@@ -245,6 +248,15 @@ fun StatsScreen(
                 title = stringResource(R.string.redesign_stats_title),
                 trailing = { HeartsPill(balance = heartsState.balance) },
             )
+        }
+        if (state.loadError || heartsState.loadError || homeState.loadError) {
+            item {
+                LoadErrorBanner(onRetry = {
+                    viewModel.refresh()
+                    heartsViewModel.refresh()
+                    homeViewModel.refresh()
+                })
+            }
         }
         item {
             SegmentedControl(
@@ -429,7 +441,7 @@ fun StatsScreen(
                     Row(modifier = Modifier.fillMaxWidth()) {
                         (1..6).forEach { week ->
                             Text(
-                                text = "W$week",
+                                text = context.getString(R.string.stats_w, week),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.bodyText,
                                 textAlign = TextAlign.Center,
@@ -476,20 +488,21 @@ fun StatsScreen(
                                 0 -> colors.bodyText
                                 else -> DuoInk
                             }
-                            val chipDescription = when (slot) {
-                                1 -> "${match.gameType.title}: " +
-                                    stringResource(
+                            val chipDescription = stringResource(
+                                R.string.stats_chip_description,
+                                match.gameType.title,
+                                when (slot) {
+                                    1 -> stringResource(
                                         R.string.redesign_stats_you_win,
                                         state.playerOneName,
                                     )
-                                2, -1 -> "${match.gameType.title}: " +
-                                    stringResource(
+                                    2, -1 -> stringResource(
                                         R.string.redesign_stats_partner_win,
                                         state.playerTwoName,
                                     )
-                                else -> "${match.gameType.title}: " +
-                                    stringResource(R.string.redesign_stats_draw)
-                            }
+                                    else -> stringResource(R.string.redesign_stats_draw)
+                                },
+                            )
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -589,7 +602,18 @@ fun StatsScreen(
             }
         }
         item {
-            DarkCard(modifier = Modifier.fillMaxWidth()) {
+            val achievementDescription = if (achievement.achieved) {
+        stringResource(
+            R.string.duo_achievement_achieved_description,
+            achievement.title, achievement.progressText,
+        )
+    } else {
+        stringResource(
+            R.string.duo_achievement_locked_description,
+            achievement.title, achievement.progressText,
+        )
+    }
+    DarkCard(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = stringResource(R.string.redesign_stats_level, level),
@@ -815,13 +839,7 @@ private fun AchievementChip(achievement: Achievements.Achievement) {
         modifier = Modifier
             .background(colors.surfaceElevated, DuoPlayShapes.chip)
             .padding(horizontal = 12.dp, vertical = 8.dp)
-            .semantics {
-                contentDescription = if (achievement.achieved) {
-                    "${achievement.title}, achieved, ${achievement.progressText}"
-                } else {
-                    "${achievement.title}, locked, ${achievement.progressText}"
-                }
-            },
+            .semantics { contentDescription = achievementDescription },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
