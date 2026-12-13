@@ -21,12 +21,10 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <!-- Phase 6 splash: plum lid, X/O mark, DuoPlay wordmark, drawn by
              splash_background.xml (layer-list, no extra Activity). The
-             windowSplashScreen* items are the Android 12+ splash API
-             (framework attrs, ignored below API 31); the windowBackground
-             covers older devices and the hand-off after the system splash. -->
+             The Android 12+ windowSplashScreen* items live in
+             values-v31/themes.xml (lint NewApi: they require API 31,
+             minSdk is 26); the windowBackground covers older devices
+             and the hand-off after the system splash. -->
         <item name="android:windowBackground">@drawable/splash_background</item>
-        <item name="android:windowSplashScreenBackground">@color/duoplay_plum</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
-        <item name="android:windowSplashScreenIconBackgroundColor">@color/duoplay_plum</item>
     </style>
 </resources>
