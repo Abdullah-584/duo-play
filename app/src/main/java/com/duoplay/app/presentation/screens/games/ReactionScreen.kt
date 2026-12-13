@@ -644,7 +644,7 @@ fun ReactionScreen(
             Text(text = onlineMessage, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
             onlineLastTimeMs?.let { ms ->
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(text = context.getString(R.string.games_reaction_last_reaction_ms, ms), style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                Text(text = stringResource(R.string.games_reaction_last_reaction_ms, ms), style = MaterialTheme.typography.titleMedium, color = colors.ink)
             }
             Text(
                 text = stringResource(R.string.games_reaction_rounds_won_first_to_4_wins, nameOne, displayScoreOne, displayScoreTwo, nameTwo),
@@ -701,7 +701,7 @@ fun ReactionScreen(
             Text(text = board.message, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
             board.lastTimeMs?.let { ms ->
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(text = context.getString(R.string.games_reaction_last_reaction_ms, ms), style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                Text(text = stringResource(R.string.games_reaction_last_reaction_ms, ms), style = MaterialTheme.typography.titleMedium, color = colors.ink)
             }
             Text(
                 text = stringResource(R.string.games_reaction_rounds_won_first_to_4_wins, nameOne, board.scoreOne, board.scoreTwo, nameTwo),

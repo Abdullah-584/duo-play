@@ -41,7 +41,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -106,7 +105,6 @@ fun StatsScreen(
     heartsViewModel: HeartsViewModel = hiltViewModel(),
     homeViewModel: HomeViewModel = hiltViewModel(),
 ) {
-    val context = LocalContext.current
     val state by viewModel.state.collectAsState()
     val heartsState by heartsViewModel.state.collectAsState()
     val homeState by homeViewModel.state.collectAsState()
@@ -441,7 +439,7 @@ fun StatsScreen(
                     Row(modifier = Modifier.fillMaxWidth()) {
                         (1..6).forEach { week ->
                             Text(
-                                text = context.getString(R.string.stats_w, week),
+                                text = stringResource(R.string.stats_w, week),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.bodyText,
                                 textAlign = TextAlign.Center,

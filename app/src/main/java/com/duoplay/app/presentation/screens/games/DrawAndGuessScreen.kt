@@ -578,7 +578,7 @@ fun DrawAndGuessScreen(
                 if (iAmDrawer) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         drawPalette(colors).forEachIndexed { index, color ->
-                            val brushColourLabel = context.getString(
+                            val brushColourLabel = stringResource(
                                 R.string.games_draw_and_guess_brush_colour, index + 1,
                             )
                             androidx.compose.foundation.layout.Box(
@@ -743,7 +743,7 @@ fun DrawAndGuessScreen(
             Spacer(modifier = Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 drawPalette(colors).forEachIndexed { index, color ->
-                    val brushColourLabel = context.getString(
+                    val brushColourLabel = stringResource(
                         R.string.games_draw_and_guess_brush_colour, index + 1,
                     )
                     androidx.compose.foundation.layout.Box(

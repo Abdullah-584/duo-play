@@ -476,10 +476,10 @@ fun BingoScreen(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                 }
-                state.cardOne?.let { BingoCardView(title = context.getString(R.string.games_bingo_s_card, nameOne), card = it, player = PlayerSide.ONE) }
+                state.cardOne?.let { BingoCardView(title = stringResource(R.string.games_bingo_s_card, nameOne), card = it, player = PlayerSide.ONE) }
                 Spacer(modifier = Modifier.height(12.dp))
                 state.cardTwo?.let {
-                    BingoCardView(title = context.getString(R.string.games_bingo_s_card, nameTwo), card = it, player = PlayerSide.TWO)
+                    BingoCardView(title = stringResource(R.string.games_bingo_s_card, nameTwo), card = it, player = PlayerSide.TWO)
                 }
             }
         } else {

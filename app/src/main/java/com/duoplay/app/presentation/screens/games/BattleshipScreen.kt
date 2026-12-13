@@ -332,6 +332,10 @@ fun BattleshipScreen(
         }
     }
 
+    val lastShot = board.lastShot
+    val lastShotSuffix = if (lastShot != null) {
+        stringResource(R.string.games_battleship_last_shot, lastShot.name.lowercase())
+    } else ""
     val turnText = when {
         gameOver && winner == PlayerId.ONE -> stringResource(R.string.games_battleship_sank_the_whole_fleet, nameOne)
         gameOver -> stringResource(R.string.games_battleship_sank_the_whole_fleet, nameTwo)
@@ -346,11 +350,11 @@ fun BattleshipScreen(
         effectiveMode == GameMode.ONLINE && !bothPlaced -> stringResource(R.string.games_battleship_waiting_for_your_partner_to_place)
         effectiveMode == GameMode.ONLINE && onlineConfigured ->
             if (board.state.currentPlayer == onlineSlot) {
-                stringResource(R.string.games_battleship_your_move_fire_at_your_partner) + (board.lastShot?.let { context.getString(R.string.games_battleship_last_shot, it.name.lowercase()) } ?: "")
+                stringResource(R.string.games_battleship_your_move_fire_at_your_partner) + lastShotSuffix
             } else {
                 stringResource(R.string.games_waiting_for_partner_text)
             }
-        board.state.currentPlayer == PlayerId.ONE -> stringResource(R.string.games_battleship_fire_at_s_fleet, nameOne, nameTwo) + (board.lastShot?.let { context.getString(R.string.games_battleship_last_shot, it.name.lowercase()) } ?: "")
+        board.state.currentPlayer == PlayerId.ONE -> stringResource(R.string.games_battleship_fire_at_s_fleet, nameOne, nameTwo) + lastShotSuffix
         else -> if (effectiveMode == GameMode.BOT) stringResource(R.string.games_battleship_bot_is_firing) else stringResource(R.string.games_battleship_fire_at_s_fleet, nameTwo, nameOne)
     }
 
