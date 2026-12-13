@@ -543,7 +543,8 @@ fun DrawAndGuessScreen(
         val colors = DuoPlayThemeTokens.colors
         if (effectiveMode == GameMode.ONLINE) {
             val current = onlineCurrentRound
-            if (onlineMatchSeed == null) {
+            val matchSeed = onlineMatchSeed
+            if (matchSeed == null) {
                 Text(stringResource(R.string.draw_guess_waiting_for_the_host_to_start_the_game),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.bodyText,
@@ -555,7 +556,7 @@ fun DrawAndGuessScreen(
                 // The word is shown only to the drawer, never to the guesser.
                 if (iAmDrawer) {
                     Text(
-                        text = stringResource(R.string.games_draw_and_guess_word_to_draw, roundState?.word ?: engine.wordForRound(onlineMatchSeed, current)),
+                        text = stringResource(R.string.games_draw_and_guess_word_to_draw, roundState?.word ?: engine.wordForRound(matchSeed, current)),
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.ink,
                     )

@@ -372,7 +372,7 @@ fun HangmanScreen(
         onlineDuelOver -> ""
         onlineCurrentState == null && (!onlineConfigured || onlineSlot == onlineSetter) -> stringResource(R.string.games_hangman_pick_a_secret_word_for_your)
         onlineCurrentState == null -> stringResource(R.string.games_hangman_waiting_for_your_partner_to_pick)
-        onlineCurrentRoundOver -> stringResource(R.string.games_hangman_round_over_the_word_was, onlineCurrentReplay?.word?.uppercase())
+        onlineCurrentRoundOver -> stringResource(R.string.games_hangman_round_over_the_word_was, onlineCurrentReplay?.word?.uppercase() ?: "")
         else -> ""
     }
 

@@ -252,7 +252,7 @@ fun MemoryMatchScreen(
                     }
                 }
                 if (next != null) {
-                    var board = next
+                    var board: MemoryMatchState = next
                     for (i in range) {
                         val parsed = engine.moveFromJson(onlineMoves[i].moveJson) ?: continue
                         val mover = board.currentPlayer

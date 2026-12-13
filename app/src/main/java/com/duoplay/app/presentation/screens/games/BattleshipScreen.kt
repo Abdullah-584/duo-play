@@ -337,11 +337,11 @@ fun BattleshipScreen(
         gameOver -> stringResource(R.string.games_battleship_sank_the_whole_fleet, nameTwo)
         board.phase == BattlePhase.PLACING_ONE || board.phase == BattlePhase.PLACING_TWO ->
             if (effectiveMode == GameMode.ONLINE) {
-                stringResource(R.string.games_battleship_place_your_cells, placingShip?.name?.lowercase(), placingShip?.size)
+                stringResource(R.string.games_battleship_place_your_cells, placingShip?.name?.lowercase() ?: "", placingShip?.size ?: 0)
             } else if (board.phase == BattlePhase.PLACING_ONE) {
-                stringResource(R.string.games_battleship_place_your_cells_2, nameOne, placingShip?.name?.lowercase(), placingShip?.size)
+                stringResource(R.string.games_battleship_place_your_cells_2, nameOne, placingShip?.name?.lowercase() ?: "", placingShip?.size ?: 0)
             } else {
-                stringResource(R.string.games_battleship_place_your_cells_2, nameTwo, placingShip?.name?.lowercase(), placingShip?.size)
+                stringResource(R.string.games_battleship_place_your_cells_2, nameTwo, placingShip?.name?.lowercase() ?: "", placingShip?.size ?: 0)
             }
         effectiveMode == GameMode.ONLINE && !bothPlaced -> stringResource(R.string.games_battleship_waiting_for_your_partner_to_place)
         effectiveMode == GameMode.ONLINE && onlineConfigured ->

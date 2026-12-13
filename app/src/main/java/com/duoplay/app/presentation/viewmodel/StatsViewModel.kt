@@ -133,7 +133,7 @@ class StatsViewModel @Inject constructor(
         profile: Profile?,
         headToHead: HeadToHeadStats,
         perGame: Map<GameType, GameStats>,
-    ): Pair<List<Achievements.Achievement>, Boolean> {
+    ): kotlin.Pair<List<Achievements.Achievement>, Boolean> {
         var loadFailed = false
         val quizWins = (perGame[GameType.QUIZ_DUEL]?.winsOne ?: 0) +
             (perGame[GameType.QUIZ_DUEL]?.winsTwo ?: 0)

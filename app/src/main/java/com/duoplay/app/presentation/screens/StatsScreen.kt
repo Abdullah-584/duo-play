@@ -602,18 +602,7 @@ fun StatsScreen(
             }
         }
         item {
-            val achievementDescription = if (achievement.achieved) {
-        stringResource(
-            R.string.duo_achievement_achieved_description,
-            achievement.title, achievement.progressText,
-        )
-    } else {
-        stringResource(
-            R.string.duo_achievement_locked_description,
-            achievement.title, achievement.progressText,
-        )
-    }
-    DarkCard(modifier = Modifier.fillMaxWidth()) {
+            DarkCard(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = stringResource(R.string.redesign_stats_level, level),
@@ -829,6 +818,17 @@ private fun achievementIcon(id: String): ImageVector = when {
 @Composable
 private fun AchievementChip(achievement: Achievements.Achievement) {
     val colors = DuoPlayThemeTokens.colors
+    val achievementDescription = if (achievement.achieved) {
+        stringResource(
+            R.string.duo_achievement_achieved_description,
+            achievement.title, achievement.progressText,
+        )
+    } else {
+        stringResource(
+            R.string.duo_achievement_locked_description,
+            achievement.title, achievement.progressText,
+        )
+    }
     val tint = when {
         !achievement.achieved -> colors.bodyText
         achievement.id.startsWith("quiz_") -> colors.playerTwo

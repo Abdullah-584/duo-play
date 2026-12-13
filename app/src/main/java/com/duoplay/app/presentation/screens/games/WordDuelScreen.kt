@@ -768,7 +768,7 @@ private fun freshWordDuelBoard(engine: WordDuelEngine): GameBoardSnapshot.WordDu
     val scrambleWord = engine.randomScrambleWord()
     return GameBoardSnapshot.WordDuelBoard(
         answer = engine.randomWord(),
-        scrambleWord = board.scrambleWord,
-        scrambled = engine.scramble(board.scrambleWord, kotlin.random.Random.Default),
+        scrambleWord = scrambleWord,
+        scrambled = engine.scramble(scrambleWord, kotlin.random.Random.Default),
     )
 }
