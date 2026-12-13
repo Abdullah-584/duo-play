@@ -8,6 +8,7 @@ import com.duoplay.app.domain.model.StreakInfo
 import com.duoplay.app.domain.repository.StreakRepository
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable

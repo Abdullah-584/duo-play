@@ -21,6 +21,13 @@ import com.duoplay.app.domain.model.REASON_STREAK_7
  * The tests in EconomyServerRulesTest assert these values against
  * the amounts documented in migration_phase3.sql, so a drift in
  * either place fails a test.
+ *
+ * Per-match XP, daily XP and milestone XP (v1.19, Fix 2) ARE
+ * constants here: the XP amounts live in no engine yet, and the
+ * server functions in supabase/migration_phase6.sql pin the same
+ * numbers (match win 40 / draw 20 / loss 10 / bot win 20; daily
+ * challenge 50-150 and task 50-100 in steps of 10; milestone 7-day
+ * 50, 30-day 100).
  */
 object EconomyServerRules {
 
@@ -31,6 +38,95 @@ object EconomyServerRules {
     /** Ledger reason for one player's match award: match_win / bot_win / match_draw / match_loss. */
     fun matchAwardReason(record: MatchRecord, playerId: String, pair: Pair?): String =
         HeartsEngine.reasonForMatch(record, playerId, pair)
+
+    // -- Per-match XP (v1.19, Fix 2) -----------------------------------------
+    // Banked server-side by award_match_xp (supabase/migration_phase6.sql),
+    // which reads the same stored match row and pays both members:
+    // win 40, draw 20, loss 10, bot win 20. The server is the authority;
+    // the client only computes the caller's expected amount so it can
+    // show the banked value the function returns.
+
+    /** XP for one match: win 40 vs partner, 20 vs the bot, draw 20, loss 10. */
+    const val XP_MATCH_WIN = 40
+    const val XP_MATCH_DRAW = 20
+    const val XP_MATCH_LOSS = 10
+    const val XP_MATCH_BOT_WIN = 20
+
+    /** XP one player earns for a finished match. */
+    fun matchXpAmount(record: MatchRecord, playerId: String, pair: Pair?): Int =
+        when {
+            record.winnerId == null -> XP_MATCH_DRAW
+            record.winnerId == playerId ->
+                if (record.mode == com.duoplay.app.domain.model.GameMode.BOT) XP_MATCH_BOT_WIN
+                else XP_MATCH_WIN
+            else -> XP_MATCH_LOSS
+        }
+
+    /** Ledger reason for one player's match XP: xp_match_win / xp_bot_win / xp_match_draw / xp_match_loss. */
+    fun matchXpReason(record: MatchRecord, playerId: String, pair: Pair?): String =
+        when {
+            record.winnerId == null -> "xp_match_draw"
+            record.winnerId == playerId ->
+                if (record.mode == com.duoplay.app.domain.model.GameMode.BOT) "xp_bot_win"
+                else "xp_match_win"
+            else -> "xp_match_loss"
+        }
+
+    // -- Daily XP (v1.19, Fix 2) ---------------------------------------------
+    // DailyChallengeEngine generates xpReward client-side with
+    // Kotlin Random seeded from the date hash: challenge 50-150 step 10,
+    // task 50-100 step 10. Postgres cannot reproduce Kotlin's Random,
+    // so the server cannot compute the value itself — instead the
+    // 4-argument claim_daily overload (migration_phase6) validates the
+    // client-sent amount against these ranges and steps, and banks it
+    // atomically with the hearts. The exposure is bounded: at most 150
+    // XP, once per day per kind, and the claim itself stays gated by
+    // the once-per-day hearts ledger.
+
+    /** XP a daily challenge may pay: 50-150 in steps of 10. */
+    fun isValidChallengeXp(xp: Int): Boolean = xp in 50..150 && xp % 10 == 0
+
+    /** XP a daily task may pay: 50-100 in steps of 10. */
+    fun isValidTaskXp(xp: Int): Boolean = xp in 50..100 && xp % 10 == 0
+
+    /** XP a daily claim of [kind] may pay, or false when the kind/xp pair is invalid. */
+    fun isValidDailyXp(kind: String, xp: Int): Boolean =
+        when {
+            kind == "challenge" -> isValidChallengeXp(xp)
+            kind.startsWith("task:") && kind.removePrefix("task:").matches(Regex("[A-Za-z0-9_-]+")) ->
+                isValidTaskXp(xp)
+            else -> false
+        }
+
+    /** Ledger reason for a daily XP award: "xp_daily_challenge:<date>" or "xp_daily_task:<id>:<date>". */
+    fun dailyXpReason(kind: String, date: String): String? =
+        when {
+            kind == "challenge" -> "xp_daily_challenge:$date"
+            kind.startsWith("task:") && kind.removePrefix("task:").matches(Regex("[A-Za-z0-9_-]+")) ->
+                "xp_daily_task:${kind.removePrefix("task:")}:$date"
+            else -> null
+        }
+
+    // -- Milestone XP (v1.19, Fix 2) -----------------------------------------
+    // Banked by award_milestone alongside the hearts (migration_phase6
+    // redefinition): 7-day 50 XP, 30-day 100 XP.
+
+    /** XP a streak milestone pays: 7 days 50, 30 days 100, anything else null. */
+    fun milestoneXpAmount(days: Int): Int? =
+        when (days) {
+            7 -> 50
+            30 -> 100
+            else -> null
+        }
+
+    /** Ledger reason for a milestone XP award: "xp_streak_7:<date>" or "xp_streak_30:<date>". */
+    fun milestoneXpReason(days: Int, date: String): String? =
+        when (days) {
+            7 -> "xp_streak_7:$date"
+            30 -> "xp_streak_30:$date"
+            else -> null
+        }
+
 
     /** Daily kinds the server accepts: "challenge" or "task:<id>". */
     fun isValidDailyKind(kind: String): Boolean =

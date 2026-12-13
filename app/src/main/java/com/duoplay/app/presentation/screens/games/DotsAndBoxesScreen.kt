@@ -74,8 +74,8 @@ fun DotsAndBoxesScreen(
     // A corrupt snapshot restarts the game instead of crashing.
     var state by rememberSaveable(
         stateSaver = Saver(
-            save = { GameBoardSnapshot.encodeDotsAndBoxes(it.value) },
-            restore = { mutableStateOf(GameBoardSnapshot.decodeDotsAndBoxes(it) ?: engine.newGame()) },
+            save = { GameBoardSnapshot.encodeDotsAndBoxes(it) },
+            restore = { GameBoardSnapshot.decodeDotsAndBoxes(it) ?: engine.newGame() },
         ),
     ) { mutableStateOf(engine.newGame()) }
     // Phase 5: settings-gated haptics — off means no vibration anywhere.
@@ -210,6 +210,11 @@ fun DotsAndBoxesScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        bestOf = session.bestOf,
+        round = if (gameOver) null else state.scoreOne + state.scoreTwo + 1,
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = gameOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
         // Paper board card: claimed boxes are tinted in the owner's

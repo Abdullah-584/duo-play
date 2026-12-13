@@ -395,6 +395,17 @@ fun WordDuelScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        subtitle = when {
+            displayDuelOver -> stringResource(R.string.games_duel_complete)
+            effectiveMode == GameMode.ONLINE -> stringResource(
+                R.string.games_word_round_of,
+                (onlineCurrentRound ?: 4) + 1,
+            )
+            else -> stringResource(R.string.games_word_round_of, round)
+        },
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = displayDuelOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
         if (effectiveMode == GameMode.ONLINE) {

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  v1.18 UX Pilot redesign — game screens + WinScreen strings.
+  FRAGMENT for the coordinator to merge into res/values/strings.xml.
+  All names are new (games_* / games_win_*); none duplicates an
+  existing string name (checked 2026-12-11). Do not edit
+  strings.xml directly from the parallel implementers.
+-->
+<resources>
+    <!-- GameScreenScaffold top bar / bottom row -->
+    <string name="games_close">Close</string>
+    <string name="games_refresh_round">Restart round</string>
+    <string name="games_exit_match">Exit match</string>
+    <string name="games_rematch">Rematch</string>
+    <string name="games_your_turn">Your turn</string>
+    <string name="games_waiting">Waiting</string>
+    <string name="games_bots_turn">Bot\'s turn</string>
+    <string name="games_live_connected">Live · %1$s connected</string>
+    <string name="games_reconnecting">Reconnecting to %1$s…</string>
+    <string name="games_waiting_for_partner">Waiting for %1$s…</string>
+    <string name="games_round_best_of">Round %1$d · Best of %2$d</string>
+    <string name="games_best_of">Best of %1$d</string>
+
+    <!-- Memory Match subtitle -->
+    <string name="games_memory_pairs_left">Find pairs · %1$d left</string>
+    <string name="games_memory_all_found">All pairs found</string>
+
+    <!-- Simultaneous-duel subtitles -->
+    <string name="games_quiz_question_of">Question %1$d of %2$d</string>
+    <string name="games_duel_complete">Duel complete</string>
+    <string name="games_word_round_of">Round %1$d of 5</string>
+    <string name="games_hangman_round_of">Round %1$d of 5</string>
+    <string name="games_bingo_round_of">Round %1$d of 5</string>
+    <string name="games_bingo_duel">Bingo Duel</string>
+    <string name="games_draw_round_of">Round %1$d of 3</string>
+    <string name="games_match_complete">Match complete</string>
+    <string name="games_reaction_round_of">Round %1$d of 7</string>
+    <string name="games_race_finished">Race finished</string>
+    <string name="games_couple_question_of">Question %1$d of %2$d</string>
+    <string name="games_quiz_complete">Quiz complete</string>
+    <string name="games_truth_or_dare">Truth or Dare</string>
+
+    <!-- WinScreen -->
+    <string name="games_win_subtitle_bot">%1$s · Best of %2$d · vs Bot</string>
+    <string name="games_win_subtitle_with">%1$s · Best of %2$d with %3$s</string>
+    <string name="games_win_final_score">Final score</string>
+    <string name="games_win_hearts_earned">Hearts earned</string>
+    <string name="games_win_day_streak">Day streak</string>
+    <string name="games_win_no_streak">–</string>
+    <string name="games_win_match_win">Match win</string>
+    <string name="games_win_match_draw">Draw</string>
+    <string name="games_win_match_participation">Match participation</string>
+    <string name="games_win_total_earned">Total earned</string>
+    <string name="games_win_heart_amount">+%1$d Heart</string>
+    <string name="games_win_hearts_amount">+%1$d Hearts</string>
+    <string name="games_win_rematch">↻ Rematch %1$s</string>
+    <string name="games_win_return_home">Return home</string>
+    <string name="games_win_head_to_head">Head-to-head statistics →</string>
+</resources>

@@ -24,4 +24,17 @@
     <color name="duoplay_gold_tint">#FDF3D7</color>
     <color name="duoplay_paper">#FFFDF8</color>
     <color name="duoplay_background">#F6F4FB</color>
+
+    <!-- DuoPlay v1.18 redesign (UX Pilot, spec §1): dark-first tokens.
+         The Compose tokens in core/util/DuoPlayTokenValues.kt are the
+         source of truth; these XML colours exist for vectors and the
+         window theme only. Muted dark is the existing dark section
+         label (#B3ABC9), per the spec — not the approximate #A9A5B5. -->
+    <color name="duoplay_background_dark">#1C1433</color>
+    <color name="duoplay_surface_dark_elevated">#2A2144</color>
+    <color name="duoplay_text_dark">#F6F4FB</color>
+    <color name="duoplay_border_dark">#3A3157</color>
+    <color name="duoplay_muted_dark">#B3ABC9</color>
+    <color name="duoplay_coral_deep">#BE3A22</color>
+    <color name="duoplay_teal_deep">#0B7C6F</color>
 </resources>

@@ -76,8 +76,8 @@ fun RockPaperScissorsScreen(
     // A corrupt snapshot restarts the game instead of crashing.
     var state by rememberSaveable(
         stateSaver = Saver(
-            save = { GameBoardSnapshot.encodeRockPaperScissors(it.value) },
-            restore = { mutableStateOf(GameBoardSnapshot.decodeRockPaperScissors(it) ?: engine.newGame(bestOf = session.bestOf)) },
+            save = { GameBoardSnapshot.encodeRockPaperScissors(it) },
+            restore = { GameBoardSnapshot.decodeRockPaperScissors(it) ?: engine.newGame(bestOf = session.bestOf) },
         ),
     ) { mutableStateOf(engine.newGame(bestOf = session.bestOf)) }
     var pendingOne by remember { mutableStateOf<RpsChoice?>(null) }
@@ -284,6 +284,11 @@ fun RockPaperScissorsScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        bestOf = session.bestOf,
+        round = if (displaySeriesOver) null else (if (effectiveMode == GameMode.ONLINE) onlineCurrentRound else state.rounds.size) + 1,
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = displaySeriesOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
         if (effectiveMode == GameMode.ONLINE) {

@@ -394,6 +394,24 @@ fun DrawAndGuessScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        subtitle = if (gameOver) {
+            stringResource(R.string.games_match_complete)
+        } else {
+            stringResource(
+                R.string.games_draw_round_of,
+                if (effectiveMode == GameMode.ONLINE) (onlineCurrentRound ?: 2) + 1 else round,
+            )
+        },
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = gameOver,
+        hintTrailing = when {
+            effectiveMode == GameMode.ONLINE && !onlineGameOver && onlineCurrentRound != null ->
+                "%02d:%02d".format(onlineTimeLeft / 60, onlineTimeLeft % 60)
+            effectiveMode != GameMode.ONLINE && !roundOver && !gameOver && timerRunning ->
+                "%02d:%02d".format(timeLeft / 60, timeLeft % 60)
+            else -> null
+        },
         // The canvas needs vertical drag gestures: a scrolling parent
         // would steal them. This screen's content fits without scroll.
         contentScrollable = false,

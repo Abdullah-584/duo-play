@@ -7,10 +7,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,8 +22,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -38,15 +49,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayColors
 import com.duoplay.app.core.theme.DuoPlayShapes
 import com.duoplay.app.core.theme.DuoPlaySpacing
@@ -176,7 +195,7 @@ fun DuoButton(
             onClick = onClick,
             modifier = modifier.heightIn(min = 48.dp),
             enabled = enabled,
-            shape = DuoPlayShapes.chip,
+            shape = DuoPlayShapes.button,
             colors = ButtonDefaults.buttonColors(
                 containerColor = colors.buttonFill,
                 contentColor = colors.buttonFillText,
@@ -191,7 +210,7 @@ fun DuoButton(
             onClick = onClick,
             modifier = modifier.heightIn(min = 48.dp),
             enabled = enabled,
-            shape = DuoPlayShapes.chip,
+            shape = DuoPlayShapes.button,
             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ink),
             border = BorderStroke(1.dp, colors.line),
         ) {
@@ -678,4 +697,681 @@ fun DuoDialog(
         containerColor = colors.paper,
         shape = DuoPlayShapes.card,
     )
+}
+
+/**
+ * v1.18 redesign (UX Pilot, spec §2): shared components for the whole
+ * app. Every colour comes from the tokens — no hardcoded colours —
+ * so shop themes still restyle the components. Touch targets are
+ * >= 48 dp; every Icon has a contentDescription (decorative = null).
+ */
+
+// ---------------------------------------------------------------------------
+// Bottom nav tabs
+// ---------------------------------------------------------------------------
+
+/** Tab ids for [DuoBottomNav] and the MainActivity shell mapping. */
+object DuoBottomNavTabs {
+    const val HOME: String = "home"
+    const val GAMES: String = "games"
+    const val TOGETHER: String = "together"
+    const val REWARDS: String = "rewards"
+    const val PROFILE: String = "profile"
+}
+
+private data class BottomNavTab(val id: String, val label: String, val icon: ImageVector)
+
+/**
+ * Gold hearts pill (spec §2): gold fill, heart icon, dark count text.
+ * The count is plum on gold (10.08:1 light, 10.89:1 dark).
+ */
+@Composable
+fun HeartsPill(balance: Int) {
+    val colors = DuoPlayThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .background(colors.reward, DuoPlayShapes.chip)
+            .padding(horizontal = DuoPlaySpacing.sm, vertical = DuoPlaySpacing.xs)
+            .heightIn(min = 32.dp)
+            .semantics { contentDescription = "$balance hearts" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Favorite,
+            contentDescription = null,
+            tint = colors.rewardText,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(modifier = Modifier.width(DuoPlaySpacing.xxs))
+        Text(
+            text = "$balance",
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.rewardText,
+        )
+    }
+}
+
+/**
+ * Reference screen header (spec §2): letterspaced muted eyebrow
+ * (e.g. "LIBRARY") over a big bold title, with an optional trailing
+ * slot (usually [HeartsPill] or a circle icon button).
+ */
+@Composable
+fun RefHeader(
+    eyebrow: String,
+    title: String,
+    trailing: @Composable (() -> Unit)? = null,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = eyebrow.uppercase(),
+                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 2.sp),
+                color = colors.sectionLabel,
+            )
+            Spacer(modifier = Modifier.height(DuoPlaySpacing.xxs))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineLarge,
+                color = colors.ink,
+            )
+        }
+        if (trailing != null) {
+            Spacer(modifier = Modifier.width(DuoPlaySpacing.sm))
+            Box(contentAlignment = Alignment.Center) { trailing() }
+        }
+    }
+}
+
+/**
+ * Floating pill bottom nav (spec §2/§3, pg-03/09/19): dark surface
+ * pill with five tabs. The active tab gets a coral circle with a
+ * white icon and an ink label; inactive tabs are muted. The whole
+ * item (icon + label) is the touch target (>= 56 dp tall).
+ */
+@Composable
+fun DuoBottomNav(currentTab: String, onTabSelected: (String) -> Unit) {
+    val colors = DuoPlayThemeTokens.colors
+    val tabs = listOf(
+        BottomNavTab(DuoBottomNavTabs.HOME, stringResource(R.string.home), Icons.Filled.Home),
+        BottomNavTab(DuoBottomNavTabs.GAMES, stringResource(R.string.nav_games), Icons.Filled.SportsEsports),
+        BottomNavTab(DuoBottomNavTabs.TOGETHER, stringResource(R.string.nav_together), Icons.Filled.Group),
+        BottomNavTab(DuoBottomNavTabs.REWARDS, stringResource(R.string.nav_rewards), Icons.Filled.CardGiftcard),
+        BottomNavTab(DuoBottomNavTabs.PROFILE, stringResource(R.string.profile), Icons.Filled.AccountCircle),
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface, DuoPlayShapes.chip)
+            .border(1.dp, colors.hairline, DuoPlayShapes.chip)
+            .padding(horizontal = DuoPlaySpacing.xs, vertical = DuoPlaySpacing.xs),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (tab in tabs) {
+            val isSelected = tab.id == currentTab
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 56.dp)
+                    .clip(DuoPlayShapes.chip)
+                    .clickable { onTabSelected(tab.id) }
+                    .semantics {
+                        contentDescription = tab.label
+                        selected = isSelected
+                    }
+                    .padding(vertical = DuoPlaySpacing.xxs),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .then(
+                            if (isSelected) {
+                                Modifier.background(colors.playerOne, CircleShape)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = null,
+                        tint = if (isSelected) Color.White else colors.navigationInactiveLabel,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.height(DuoPlaySpacing.xxs))
+                Text(
+                    text = tab.label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = if (isSelected) colors.ink else colors.navigationInactiveLabel,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Pill chip row (spec §2): selected = white pill with dark text,
+ * unselected = dark surface with muted text. Scrolls horizontally
+ * when the options do not fit.
+ */
+@Composable
+fun ChipRow(options: List<String>, selected: String, onSelected: (String) -> Unit) {
+    val colors = DuoPlayThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(DuoPlaySpacing.xs),
+    ) {
+        for (option in options) {
+            val isSelected = option == selected
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .background(
+                        if (isSelected) Color.White else colors.surface,
+                        DuoPlayShapes.chip,
+                    )
+                    .border(
+                        1.dp,
+                        if (isSelected) colors.line else colors.hairline,
+                        DuoPlayShapes.chip,
+                    )
+                    .clip(DuoPlayShapes.chip)
+                    .clickable { onSelected(option) }
+                    .semantics { this.selected = isSelected }
+                    .padding(horizontal = DuoPlaySpacing.md, vertical = DuoPlaySpacing.sm),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = option,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isSelected) DuoInk else colors.bodyText,
+                )
+            }
+        }
+    }
+}
+
+/** Which fill the selected segment of a [SegmentedControl] uses. */
+enum class SegmentedStyle {
+    /** White pill (e.g. Week / Month / All time). */
+    White,
+
+    /** Coral fill (e.g. Treats / Dares). */
+    Coral,
+}
+
+/**
+ * Segmented control (spec §2): dark pill container; the selected
+ * segment is filled — white pill for [SegmentedStyle.White], coral
+ * for [SegmentedStyle.Coral]. The coral fill is the token button
+ * fill (deepened coral) with its white text (5.50:1), and the white
+ * fill uses plum text, so both styles pass AA in both modes.
+ */
+@Composable
+fun SegmentedControl(
+    options: List<String>,
+    selected: String,
+    onSelected: (String) -> Unit,
+    selectedStyle: SegmentedStyle = SegmentedStyle.White,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surface, DuoPlayShapes.chip)
+            .border(1.dp, colors.hairline, DuoPlayShapes.chip)
+            .padding(DuoPlaySpacing.xxs),
+        horizontalArrangement = Arrangement.spacedBy(DuoPlaySpacing.xxs),
+    ) {
+        for (option in options) {
+            val isSelected = option == selected
+            val segmentBackground: Modifier = if (!isSelected) {
+                Modifier
+            } else if (selectedStyle == SegmentedStyle.White) {
+                Modifier
+                    .background(Color.White, DuoPlayShapes.chip)
+                    .border(1.dp, colors.line, DuoPlayShapes.chip)
+            } else {
+                Modifier.background(colors.buttonFill, DuoPlayShapes.chip)
+            }
+            val segmentTextColor: Color = when {
+                !isSelected -> colors.bodyText
+                selectedStyle == SegmentedStyle.White -> DuoInk
+                else -> colors.buttonFillText
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .then(segmentBackground)
+                    .clip(DuoPlayShapes.chip)
+                    .clickable { onSelected(option) }
+                    .semantics { this.selected = isSelected },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = option,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = segmentTextColor,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Tinted rounded-square chip behind an icon (spec §2), as on the
+ * game tiles and task rows. [tint] is the chip background (a token
+ * tint). The icon is drawn with [Color.Unspecified] on purpose: the
+ * game drawables carry their own fill/stroke colours, and tinting
+ * them would flatten them to a single colour.
+ */
+@Composable
+fun IconChip(icon: Int, tint: Color) {
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .background(tint, DuoPlayShapes.avatarSquare),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(id = icon),
+            contentDescription = null,
+            tint = Color.Unspecified,
+            modifier = Modifier.size(28.dp),
+        )
+    }
+}
+
+/**
+ * ImageVector overload of [IconChip] for Material icons (settings
+ * rows, task rows, restore card, ...). The vector is drawn in the
+ * theme ink, which passes AA on every token tint (the tints are
+ * 90–95% blends toward the background/paper, so ink reads on all
+ * of them in both modes).
+ */
+@Composable
+fun IconChip(icon: ImageVector, tint: Color) {
+    val colors = DuoPlayThemeTokens.colors
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .background(tint, DuoPlayShapes.avatarSquare),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.ink,
+            modifier = Modifier.size(28.dp),
+        )
+    }
+}
+
+/**
+ * Gold hero card (spec §2): solid gold card with dark text. Content
+ * should use [DuoPlayColors.rewardText] (plum) for text — plum on
+ * gold is 10.08:1 light, 10.89:1 dark.
+ */
+@Composable
+fun GoldHeroCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = DuoPlayShapes.hero,
+        colors = CardDefaults.cardColors(containerColor = colors.reward),
+    ) {
+        Column(
+            modifier = Modifier.padding(DuoPlaySpacing.lg),
+            content = content,
+        )
+    }
+}
+
+/** Dark hero/surface card (spec §2): dark surface card with a hairline border. */
+@Composable
+fun DarkCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = DuoPlayShapes.card,
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = BorderStroke(1.dp, colors.hairline),
+    ) {
+        Column(
+            modifier = Modifier.padding(DuoPlaySpacing.md),
+            content = content,
+        )
+    }
+}
+
+/**
+ * Primary button (spec §2): coral fill with dark (plum) text,
+ * 16dp radius. Plum on pure coral is 4.65:1 in dark mode and
+ * 4.66:1 in light mode, so the same pairing passes AA in both.
+ */
+@Composable
+fun PrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    Button(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
+        enabled = enabled,
+        shape = DuoPlayShapes.button,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.playerOne,
+            contentColor = DuoInk,
+            disabledContainerColor = colors.line,
+            disabledContentColor = colors.bodyText,
+        ),
+    ) {
+        Text(text = text, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/**
+ * Ghost button (spec §2): dark surface with a hairline border and
+ * ink text, 16dp radius.
+ */
+@Composable
+fun GhostButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    Button(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
+        enabled = enabled,
+        shape = DuoPlayShapes.button,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.surface,
+            contentColor = colors.ink,
+        ),
+        border = BorderStroke(1.dp, colors.hairline),
+    ) {
+        Text(text = text, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/**
+ * Dark pill button (spec §2): dark surface pill (fully rounded),
+ * e.g. "Mark done" / "View".
+ */
+@Composable
+fun DarkPillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    Button(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
+        shape = DuoPlayShapes.chip,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.surface,
+            contentColor = colors.ink,
+        ),
+        border = BorderStroke(1.dp, colors.hairline),
+    ) {
+        Text(text = text, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/**
+ * Stat mini-card (spec §2): dark card with a small muted label over
+ * a big bold value. Wrap in a weighted Box to share a row evenly.
+ */
+@Composable
+fun StatMiniCard(label: String, value: String) {
+    val colors = DuoPlayThemeTokens.colors
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = DuoPlayShapes.card,
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = BorderStroke(1.dp, colors.hairline),
+    ) {
+        Column(modifier = Modifier.padding(DuoPlaySpacing.md)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.bodyText,
+            )
+            Spacer(modifier = Modifier.height(DuoPlaySpacing.xxs))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.ink,
+            )
+        }
+    }
+}
+
+/**
+ * Mode row (spec §2, game details): dark card with an icon chip,
+ * title, subtitle and a radio circle on the right. Selected =
+ * coral border + coral filled check circle. The whole row is the
+ * touch target (>= 72 dp tall). [icon] is a Material [ImageVector]
+ * (the mode icons are vectors, not drawables). [tint] defaults to
+ * the coral tint when selected, the elevated surface otherwise.
+ * [content] is an optional slot rendered below the row (the bot
+ * row's difficulty pills) — null renders nothing.
+ */
+@Composable
+fun ModeRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    tint: Color? = null,
+    content: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    Card(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 72.dp),
+        shape = DuoPlayShapes.card,
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = if (selected) {
+            BorderStroke(1.dp, colors.playerOne)
+        } else {
+            BorderStroke(1.dp, colors.hairline)
+        },
+    ) {
+        Column(modifier = Modifier.padding(DuoPlaySpacing.md)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconChip(
+                    icon = icon,
+                    tint = tint ?: if (selected) colors.coralTint else colors.surfaceElevated,
+                )
+                Spacer(modifier = Modifier.width(DuoPlaySpacing.sm))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.ink,
+                    )
+                    Spacer(modifier = Modifier.height(DuoPlaySpacing.xxs))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.bodyText,
+                    )
+                }
+                Spacer(modifier = Modifier.width(DuoPlaySpacing.sm))
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .background(colors.playerOne, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .border(2.dp, colors.line, CircleShape),
+                    )
+                }
+            }
+            if (content != null) {
+                Spacer(modifier = Modifier.height(DuoPlaySpacing.sm))
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * Single-player score card (spec §2, pg-05/06/07) — the overload
+ * used by the game scaffold, two of them side by side. This is a
+ * different component from the two-player [ScoreCard] above (kept
+ * for the existing game scaffold and WinScreen callers, which pass
+ * both players by name): this one renders one player — avatar,
+ * big score, "Name · X/O", and the caller-supplied [turnText]
+ * ("Your turn" / "Waiting"). The active card gets the coral border;
+ * the active turn line uses that player's text colour (coral for
+ * One, teal for Two), the inactive line is muted.
+ *
+ * The mandated signature carries no player side: the local user
+ * ([isYou]) is Player One (coral rounded-square X) and the partner
+ * is Player Two (teal circle O), matching the reference and the
+ * app's convention that the signed-in user plays as One.
+ */
+@Composable
+fun ScoreCard(
+    playerName: String,
+    score: Int,
+    isActive: Boolean,
+    isYou: Boolean,
+    turnText: String,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    val side = if (isYou) PlayerSide.ONE else PlayerSide.TWO
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = DuoPlayShapes.card,
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = if (isActive) {
+            BorderStroke(1.dp, colors.playerOne)
+        } else {
+            BorderStroke(1.dp, colors.hairline)
+        },
+    ) {
+        Column(modifier = Modifier.padding(DuoPlaySpacing.md)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(playerFill(colors, side), avatarShape(side)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = side.mark,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = DuoInk,
+                    )
+                }
+                Text(
+                    text = "$score",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = colors.ink,
+                )
+            }
+            Spacer(modifier = Modifier.height(DuoPlaySpacing.xs))
+            Text(
+                text = "$playerName · ${side.mark}",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
+            )
+            Text(
+                text = turnText,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isActive) playerText(colors, side) else colors.bodyText,
+            )
+        }
+    }
+}
+
+/**
+ * Hint bar (spec §2): dark pill with a bold hint and an optional
+ * muted subtext. No timer is shown here — a game with a real timer
+ * renders it separately from its own state, never an invented
+ * countdown.
+ */
+@Composable
+fun HintBar(text: String, subtext: String? = null) {
+    val colors = DuoPlayThemeTokens.colors
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = DuoPlayShapes.button,
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = BorderStroke(1.dp, colors.hairline),
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = DuoPlaySpacing.md,
+                vertical = DuoPlaySpacing.sm,
+            ),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
+            )
+            if (subtext != null) {
+                Spacer(modifier = Modifier.height(DuoPlaySpacing.xxs))
+                Text(
+                    text = subtext,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.bodyText,
+                )
+            }
+        }
+    }
 }

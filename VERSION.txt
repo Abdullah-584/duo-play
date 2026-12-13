@@ -1,3 +1,122 @@
+DuoPlay v1.19 — the four missing bits: presence, XP, bonus, achievements (2026-12-12).
+Spec: docs/FIXES_UXPILOT_GAPS.md. All four gaps from the v1.18 report are now fixed
+properly — no fake data, every number on screen comes from real state.
+Migration supabase/migration_phase6.sql was APPLIED LIVE 2026-12-12 and
+tests_phase6.sql PASSED LIVE in full (T1-T17 + B1-B8, teardown clean;
+T16 re-checked the Phase 3 3-arg claim_daily). One real bug was caught by
+test B3 and fixed the same day: claim_all_tasks_bonus used bare xp /
+hearts_balance column references that are ambiguous against its OUT column
+names (error 42702) - now qualified with the table alias in both
+migration_phase6.sql and schema.sql, and the fixed function was applied
+live before B1-B8 passed. supabase/schema.sql carries the same objects
+identically. The app code and migration_phase6 MUST ship together: the new
+rpc calls (award_match_xp, claim_daily 4-arg, claim_all_tasks_bonus) fail
+on an old server.
+
+Fix 1 — partner online status (Realtime presence, NO fallback migration needed):
+PairingRepository.observePartnerOnline joins a per-pair Realtime presence
+channel "duoplay-presence-<pairId>" (supabase-kt 3.8.0 presenceDataFlow/track,
+verified against the official docs) and reports true only while the partner's
+user id is in the server-sent presence list; false first (no presence data
+yet), re-tracks on every SUBSCRIBED, untrack + unsubscribe on cancel. Home
+hero pill: teal "{partner} is online" / muted "Offline". Chat header:
+"Online · Private space" teal / "Offline" muted. Home bell unread dot: real
+unread partner messages since Chat was last opened, from a client-side
+DataStore last-read watermark per pair (ChatUnread.hasUnread; ChatViewModel
+advances the watermark on open) — dot only when there really are unread
+partner messages. No new dependency (realtime-kt was already used).
+
+Fix 2 — per-match XP banked server-side + level curve: ONE curve, identical
+in Kotlin (domain/engine/LevelCurve.kt) and SQL (xp_threshold_for_level /
+level_for_xp): XP to REACH level L = 25 * (L-1) * (L+2) (L2=100, L3=250,
+L4=450, L5=700, L6=1000, L7=1350, L8=1750, L9=2200, L10=2700). award_match_xp
+pays both members from the finished match row — win 40, draw 20, loss 10,
+bot win 20 — idempotent per match; claim_daily 4-arg overload banks the
+engine's xpReward atomically with the hearts (challenge 50-150, task 50-100,
+steps of 10, server-validated; 3-arg version byte-identical, T16 re-checks
+it); award_milestone also banks XP (7-day 50, 30-day 100). Win screen shows
+the real banked "+N XP gained" (teal star card). Profile "Level N · X XP"
+and the Stats level card ("X / Y XP" + progress bar) read the real
+profiles.xp / profiles.level; StatsScreen gets the profile from
+HomeViewModel. XP has its own ledger (xp_transactions).
+
+Fix 3 — all-tasks bonus (real payout): claim_all_tasks_bonus(p_pair_id,
+p_date) pays +30 Hearts and +50 XP, once per day PER PAIR (first claimer
+only), only when the caller really claimed all three daily tasks that date
+(server verifies from its own hearts ledger; refuses not_all_tasks_claimed).
+Idempotent (already_claimed), advisory lock per pair, amounts computed
+server-side. The XP is banked by the shared apply_xp_gain helper, so the
+level comes from the one curve — no inline copy. The bonus writes no
+xp_transactions row: the hearts ledger row ('daily_all_tasks_bonus:<date>')
+is its audit trail (the +50 XP is fixed). Bonus card on Challenges shows
+the claim button only at 3/3 claimed, "Unlocks when all three tasks are
+claimed" with the real N/3 count before that, and the real payout on
+success. Interpretation flag: the card's claimed state reads the CALLER's
+own ledger, so a bonus the partner claimed is only learned on tap (the
+server then refuses with already_claimed and the app says "Reward already
+claimed").
+
+Fix 4 — achievements 7 → 24, all real: exactly 24 achievements in
+domain/model/Achievement.kt (pure evaluate() over stats the app already
+computes: wins, draws, games played, per-game wins, streak days, hearts
+earned, daily-task/challenge completions, treats/dares done), each with
+locked/unlocked state and "X of Y" progress text. StatsViewModel
+buildMilestones → buildAchievements; Profile shows the real "N of 24";
+Stats shows the same chips plus the level card. The 7 original milestone
+names are kept where they fit (First Win, 5 Day Streak, Draw Master,
+14 Day …).
+
+Tests: 873/873 standalone (819 + 12 ChatUnreadTest + 20 LevelCurveTest +
+4 AllTasksBonusTest + 18 AchievementsTest). SQL tests: tests_phase6.sql
+T1-T17 + B1-B8 PASSED LIVE 2026-12-12 (see above).
+No APK/AAB built on this machine — build on PC.
+
+DuoPlay v1.18 — UX Pilot redesign (2026-12-11).
+Whole app restyled to the 19-screen UX Pilot reference (docs/REDESIGN_UXPILOT.md):
+dark-first palette (#1C1433 bg, #241B3A cards, coral/teal/gold), default theme
+mode now dark, floating 5-tab pill bottom nav (Home / Games / Together /
+Rewards / Profile), new Games library + Daily challenges + Hearts screens,
+Game details restyle, shared components (HeartsPill, RefHeader, ChipRow,
+SegmentedControl, IconChip, GoldHeroCard/DarkCard, PrimaryButton/GhostButton/
+DarkPillButton, StatMiniCard, ModeRow, ScoreCard, HintBar), all 16 boards +
+Win screen restyled, Profile/Stats/Settings/Auth/Onboarding/Pairing restyled.
+Presentation only: no ViewModel/repository/engine/economy changes (Hearts
+amounts unchanged). Fixed during coordinator review: IconChip + ModeRow now
+accept Material icons (most screens pass ImageVectors, not drawables),
+GhostButton gained an enabled param, ChipRow/SegmentedControl call sites
+renamed onSelect -> onSelected, Challenges/Hearts nav calls corrected to
+their real signatures, Notes switcher + Profile gear/View/Change/Statistics
++ Settings change-password wired in nav, welcome-screen auth buttons now
+open Auth in sign-up/sign-in mode, Profile gained a Statistics link.
+357 new strings merged into strings.xml. Tests: 819/819 standalone
+(DuoPlayTokensTest 21, was 17). No APK/AAB built on this machine — build on PC.
+
+DuoPlay v1.17 — Pairing screen crash fix (2026-12-11).
+Tapping "Pair now" crashed the app for every unpaired user: PairingScreen
+computed `isPaired = pair?.archivedAtEpochMs == null`, which is true when
+there is NO pair at all (null), so the status text read `pair!!` on a null
+pair the moment the screen opened — and the screen also tried to navigate
+away as if paired. Fixed to `pair != null && pair.archivedAtEpochMs == null`
+(the same form HomeScreen already used) and the status text now uses the
+checked local pair. No other screen had this pattern (all others check null
+first). Tests still 818/818 standalone. No APK/AAB built on this machine —
+build on PC.
+
+DuoPlay v1.16 — docs cleanup after the AdMob removal (2026-12-11).
+Docs only, no app-code change. The v1.15 removal deleted all ad
+code, but five current instructions still told Muhammad to do ad
+work: the two-phone checklist still said an interstitial appears
+after 2 finished games, the Phase 7 known-limits paragraph still
+listed the UMP form as a PC item and said a consent form appears
+after an AdMob privacy message, the docs list still pointed at
+admob.* properties, and both data-safety pointers still declared
+an advertising ID collected by the AdMob SDK. All fixed in
+README.md and supabase/SETUP.md. What is left for release is now
+just: keystore, hosting the privacy policy + deletion page, the
+Play data-safety form (no ads, no advertising ID), then the PC
+build, lint, release bundle and two-phone checklist. Tests still
+818/818 standalone. No APK/AAB built on this machine — build on PC.
+
 DuoPlay v1.15 — AdMob / monetization removed (2026-12-11, at Muhammad's request).
 No ads anywhere now: deleted monetization/AdsManager.kt,
 monetization/ConsentManager.kt, core/util/InterstitialGate.kt,

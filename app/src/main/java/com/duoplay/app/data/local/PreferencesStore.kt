@@ -33,7 +33,10 @@ private val Context.duoPlayDataStore: DataStore<Preferences> by preferencesDataS
 class PreferencesStore(private val context: Context) {
     private val dataStore: DataStore<Preferences> = context.duoPlayDataStore
 
-    val themeMode: Flow<String> = dataStore.data.map { it[Keys.THEME_MODE] ?: "system" }
+    // v1.18 redesign (UX Pilot, spec §1): the reference is dark
+    // everywhere, so the default theme mode is "dark" (was "system").
+    // The Light / Dark / System setting itself is unchanged.
+    val themeMode: Flow<String> = dataStore.data.map { it[Keys.THEME_MODE] ?: "dark" }
     val notificationsEnabled: Flow<Boolean> = dataStore.data.map { it[Keys.NOTIFICATIONS] ?: true }
     val hapticsEnabled: Flow<Boolean> = dataStore.data.map { it[Keys.HAPTICS] ?: true }
     val reminder8pm: Flow<Boolean> = dataStore.data.map { it[Keys.REMINDER_8PM] ?: false }
@@ -111,6 +114,19 @@ class PreferencesStore(private val context: Context) {
         val stored = dataStore.data.first()[Keys.RESTORES_BY_MONTH] ?: return 0
         val parts = stored.split(":")
         return if (parts.size == 2 && parts[0] == monthKey) parts[1].toIntOrNull() ?: 0 else 0
+    }
+
+    /**
+     * Epoch ms of the newest chat message the user has had open for
+     * [pairId] (v1.19 Fix 1: drives the Home bell dot — see
+     * [com.duoplay.app.core.util.ChatUnread]). 0 when Chat was never
+     * opened for this pair, which honestly means every partner
+     * message is unread. Stored per pair as "pairId=epochMs,..."
+     * (same shape as the per-profile hearts balances).
+     */
+    suspend fun getChatLastRead(pairId: String): Long {
+        val map = parseLongMap(dataStore.data.first()[Keys.CHAT_LAST_READ_BY_PAIR])
+        return map[pairId] ?: 0L
     }
 
     suspend fun setThemeMode(mode: String) {
@@ -240,6 +256,22 @@ class PreferencesStore(private val context: Context) {
         dataStore.edit { prefs -> prefs[Keys.RESTORES_BY_MONTH] = "$monthKey:$count" }
     }
 
+    /**
+     * Advances the chat-read watermark for [pairId] to [epochMs].
+     * Only ever moves forward: a smaller value is ignored, so a
+     * message once read can never become unread again.
+     */
+    suspend fun setChatLastRead(pairId: String, epochMs: Long) {
+        dataStore.edit { prefs ->
+            val map = parseLongMap(prefs[Keys.CHAT_LAST_READ_BY_PAIR]).toMutableMap()
+            val current = map[pairId] ?: 0L
+            if (epochMs > current) {
+                map[pairId] = epochMs
+                prefs[Keys.CHAT_LAST_READ_BY_PAIR] = serializeLongMap(map)
+            }
+        }
+    }
+
     /** Clears pairing state (pair id + invite code + local partner) without touching the profile. */
     suspend fun clearPairing() {
         dataStore.edit { prefs ->
@@ -281,6 +313,7 @@ class PreferencesStore(private val context: Context) {
         val EQUIPPED_THEME_ID = stringPreferencesKey("equipped_theme_id")
         val CLAIMED_DAILY = stringPreferencesKey("claimed_daily")
         val RESTORES_BY_MONTH = stringPreferencesKey("restores_by_month")
+        val CHAT_LAST_READ_BY_PAIR = stringPreferencesKey("chat_last_read_by_pair")
     }
 
     /**
@@ -300,4 +333,23 @@ class PreferencesStore(private val context: Context) {
         } else {
             raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         }
+
+    /**
+     * A "key=value,..." map with long values (chat last-read per
+     * pair). Malformed entries are skipped, never crash the read.
+     */
+    private fun parseLongMap(raw: String?): Map<String, Long> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val map = mutableMapOf<String, Long>()
+        raw.split(",").forEach { part ->
+            val kv = part.split("=", limit = 2)
+            if (kv.size == 2) {
+                kv[1].toLongOrNull()?.let { map[kv[0]] = it }
+            }
+        }
+        return map
+    }
+
+    private fun serializeLongMap(map: Map<String, Long>): String =
+        map.entries.joinToString(",") { "${it.key}=${it.value}" }
 }

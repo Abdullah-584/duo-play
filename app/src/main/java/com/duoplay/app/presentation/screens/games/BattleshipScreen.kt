@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -314,6 +315,11 @@ fun BattleshipScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        bestOf = viewModel.session.bestOf,
+        round = if (gameOver) null else scoreOne + scoreTwo + 1,
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = gameOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
         // Paper board card: empty sea is the line colour, a placed ship

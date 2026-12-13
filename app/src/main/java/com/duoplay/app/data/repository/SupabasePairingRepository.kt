@@ -1,14 +1,22 @@
 package com.duoplay.app.data.repository
 
 import com.duoplay.app.core.util.InviteCodeGenerator
+import com.duoplay.app.core.util.SupabaseIdGuard
 import com.duoplay.app.data.remote.SupabaseClientProvider
 import com.duoplay.app.data.remote.SupabaseConfig
 import com.duoplay.app.domain.model.Pair
 import com.duoplay.app.domain.repository.PairingRepository
 import io.github.jan.supabase.SupabaseClient
+import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.rpc
 import io.github.jan.supabase.realtime.PostgresAction
-import io.github.jan.supabase.realtime.RealtimeChannelStatus
+import io.github.jan.supabase.realtime.RealtimeChannel
+import io.github.jan.supabase.realtime.channel
+import io.github.jan.supabase.realtime.postgresChangeFlow
+import io.github.jan.supabase.realtime.presenceDataFlow
+import io.github.jan.supabase.realtime.realtime
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
@@ -21,7 +29,10 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.util.UUID
 import javax.inject.Inject
@@ -225,7 +236,7 @@ class SupabasePairingRepository @Inject constructor() : PairingRepository {
         val supabase = client() ?: return@flow
         var last: Pair? = myPair()
         emit(last)
-        val channel = supabase.realtime.channel("duoplay-pair")
+        val channel = supabase.channel("duoplay-pair")
         // One conflated signal per event (see SupabaseLiveMatchRepository).
         val signals = Channel<Unit>(Channel.CONFLATED)
         try {
@@ -253,7 +264,7 @@ class SupabasePairingRepository @Inject constructor() : PairingRepository {
                 launch {
                     var subscribedBefore = false
                     channel.status.collect { status ->
-                        if (status == RealtimeChannelStatus.SUBSCRIBED) {
+                        if (status == RealtimeChannel.Status.SUBSCRIBED) {
                             // First SUBSCRIBED is the join above (already
                             // caught up); a later one is a reconnect.
                             if (subscribedBefore) signals.trySend(Unit)
@@ -278,6 +289,123 @@ class SupabasePairingRepository @Inject constructor() : PairingRepository {
             }
         } finally {
             withContext(NonCancellable) {
+                runCatching { channel.unsubscribe() }
+            }
+        }
+    }
+
+    /**
+     * One client's presence on a per-pair channel (see
+     * [observePartnerOnline]): the user id identifies whose presence
+     * it is, so the reader can tell the partner's entry from its own
+     * — the presence key itself is assigned by the Realtime client
+     * and is not a stable user id. `onlineAtEpochMs` is when this
+     * device started tracking (a reconnect re-tracks with a fresh
+     * time); it is informational only, the online decision is
+     * presence-or-not.
+     */
+    /**
+     * Live partner-online state from Supabase Realtime presence
+     * (supabase-kt 3.8.0 — verified against the official Kotlin
+     * reference before writing: `RealtimeChannel.presenceDataFlow`
+     * returns the current presences as a list and is updated on
+     * every join/leave; `track` announces this client; `untrack`
+     * withdraws it). One channel per pair
+     * ("duoplay-presence-<pairId>"), so a device only ever sees its
+     * own pair's presence.
+     *
+     * - Emits false first: no presence data has arrived yet, so
+     *   "offline" is the honest default — online is only ever
+     *   claimed when the partner's user id is actually in the list
+     *   the server sent.
+     * - Tracks on EVERY SUBSCRIBED status (initial join and every
+     *   reconnect), because a rejoin drops the old track: the
+     *   partner's device only sees this device while it is tracked.
+     *   A failed track is best-effort (runCatching): the read side
+     *   still works, and the next re-SUBSCRIBE re-tracks.
+     * - The channel is untracked and unsubscribed when collection
+     *   ends (try/finally with [NonCancellable]); subscribe
+     *   failures propagate to the collector instead of being
+     *   swallowed (same 15s-timeout contract as [observeMyPair]).
+     * - Emits nothing when unconfigured, when [pairId] is a
+     *   placeholder, when there is no signed-in user, or when the
+     *   pair cannot be read. When the pair has no second player yet
+     *   it emits false once: nobody is online to report.
+     *
+     * Known 3.8.0 limitation (fixed upstream in 3.9.0, #1451): the
+     * client's held-presence cache is not fully replaced on a
+     * presence_state message, so after a reconnect a stale entry
+     * can briefly survive until the server's leave arrives. The
+     * value is still only ever derived from server-sent presence
+     * data, never invented — but a just-disconnected partner can
+     * read online for a few seconds longer than the socket lived.
+     * No migration is needed for this approach (presence is
+     * transport state, not a table), and no new dependency: the app
+     * already depends on realtime-kt.
+     */
+    override fun observePartnerOnline(pairId: String): Flow<Boolean> = flow {
+        if (SupabaseIdGuard.isPlaceholder(pairId)) return@flow
+        val supabase = client() ?: return@flow
+        val myId = supabase.auth.currentUserOrNull()?.id ?: return@flow
+        val pair = myPair() ?: return@flow
+        val partnerId = if (pair.playerOneId == myId) pair.playerTwoId else pair.playerOneId
+        if (partnerId.isBlank()) {
+            emit(false)
+            return@flow
+        }
+        val channel = supabase.realtime.channel("duoplay-presence-$pairId")
+        // One conflated signal per presence change (see observeMyPair):
+        // the list itself is the state, and only this loop emits.
+        val signals = Channel<Unit>(Channel.CONFLATED)
+        var latestOnline = false
+        try {
+            val presences = channel.presenceDataFlow<JsonObject>()
+            try {
+                withTimeout(SUBSCRIBE_TIMEOUT_MS) {
+                    channel.subscribe(blockUntilSubscribed = true)
+                }
+            } catch (e: TimeoutCancellationException) {
+                throw IllegalStateException("Timed out joining the presence channel", e)
+            }
+            coroutineScope {
+                launch {
+                    // Re-track on every SUBSCRIBED: the first is the
+                    // join above, a later one is a reconnect whose
+                    // old track is gone.
+                    channel.status.collect { status ->
+                        if (status == RealtimeChannel.Status.SUBSCRIBED) {
+                            runCatching {
+                                channel.track(
+                                    buildJsonObject {
+                                        put("user_id", myId)
+                                        put("online_at_epoch_ms", System.currentTimeMillis())
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                launch {
+                    presences.collect { list ->
+                        val now = list.any {
+                            it["user_id"]?.jsonPrimitive?.contentOrNull == partnerId
+                        }
+                        if (now != latestOnline) {
+                            latestOnline = now
+                            signals.trySend(Unit)
+                        }
+                    }
+                }
+                try {
+                    emit(false)
+                    for (ignored in signals) emit(latestOnline)
+                } finally {
+                    signals.close()
+                }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { channel.untrack() }
                 runCatching { channel.unsubscribe() }
             }
         }

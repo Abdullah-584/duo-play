@@ -9,10 +9,13 @@ import com.duoplay.app.domain.model.Profile
 import com.duoplay.app.domain.repository.AuthRepository
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.OtpType
+import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.status.SessionStatus
 import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.rpc
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -82,8 +85,10 @@ class SupabaseAuthRepository @Inject constructor() : AuthRepository {
         supabase.auth.sessionStatus.map { status ->
             when (status) {
                 is SessionStatus.Authenticated -> {
+                    val user = status.session.user
+                        ?: return@map AuthSessionState.SignedOut
                     val profile = currentProfile()
-                        ?: fetchOrCreateProfile(supabase, status.session.user.id, displayNameFor(status.session.user))
+                        ?: fetchOrCreateProfile(supabase, user.id, displayNameFor(user))
                     AuthSessionState.SignedIn(profile)
                 }
                 SessionStatus.Initializing -> AuthSessionState.Loading
@@ -120,7 +125,7 @@ class SupabaseAuthRepository @Inject constructor() : AuthRepository {
             supabase.auth.signUpWith(Email) {
                 this.email = email
                 this.password = password
-                data = mapOf("display_name" to displayName)
+                data = buildJsonObject { put("display_name", displayName) }
             }
             val userId = supabase.auth.currentUserOrNull()?.id
                 ?: throw EmailConfirmationRequired(email)

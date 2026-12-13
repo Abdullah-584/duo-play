@@ -24,7 +24,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import com.duoplay.app.presentation.components.DuoPlayMotion
-import com.duoplay.app.presentation.components.PaperBoardCard
+import com.duoplay.app.presentation.components.DarkBoardCard
 import com.duoplay.app.presentation.components.PlayerSide
 import com.duoplay.app.presentation.components.markColorOn
 import com.duoplay.app.presentation.components.rememberAnimationsEnabled
@@ -32,7 +32,6 @@ import com.duoplay.app.presentation.components.rememberGatedHaptics
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.duoplay.app.core.util.GameBoardSnapshot
 import com.duoplay.app.domain.engine.CheckersEngine
-import com.duoplay.app.domain.engine.CheckersMove
 import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
@@ -75,8 +74,8 @@ fun CheckersScreen(
     // A corrupt snapshot restarts the game instead of crashing.
     var state by rememberSaveable(
         stateSaver = Saver(
-            save = { GameBoardSnapshot.encodeCheckers(it.value) },
-            restore = { mutableStateOf(GameBoardSnapshot.decodeCheckers(it) ?: engine.newGame()) },
+            save = { GameBoardSnapshot.encodeCheckers(it) },
+            restore = { GameBoardSnapshot.decodeCheckers(it) ?: engine.newGame() },
         ),
     ) { mutableStateOf(engine.newGame()) }
     var selected by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -247,14 +246,22 @@ fun CheckersScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        bestOf = session.bestOf,
+        round = if (gameOver) null else scoreOne + scoreTwo + 1,
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = gameOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
-        // Paper board card (DESIGN_NOTE.md): coral SQUARE pieces with
-        // an X mark for player one, teal ROUND pieces with an O ring
-        // mark for player two. Kings get a marigold ring. Legal
-        // destinations are tinted in the mover's colour; the selected
-        // piece gets a ring in the mover's fill.
-        PaperBoardCard {
+        // Dark board (v1.18 redesign, spec §4.5): the board is the
+        // dark surface now, so the squares are the background token
+        // (dark squares) and the elevated surface (light squares).
+        // Pieces keep their Phase 6 shapes and marks: coral SQUARE
+        // pieces with an X mark for player one, teal ROUND pieces
+        // with an O ring mark for player two. Kings get a marigold
+        // ring. Legal destinations are tinted in the mover's colour;
+        // the selected piece gets a ring in the mover's fill.
+        DarkBoardCard {
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -314,7 +321,7 @@ fun CheckersScreen(
                     for (c in 0 until 8) {
                         val isDark = (r + c) % 2 == 1
                         drawRect(
-                            color = if (isDark) colors.line else colors.paper,
+                            color = if (isDark) colors.background else colors.surfaceElevated,
                             topLeft = Offset(c * step, r * step),
                             size = Size(step, step),
                         )

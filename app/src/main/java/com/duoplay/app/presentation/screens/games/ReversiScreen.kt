@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -26,7 +25,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import com.duoplay.app.presentation.components.DuoButton
 import com.duoplay.app.presentation.components.DuoPlayMotion
-import com.duoplay.app.presentation.components.PaperBoardCard
+import com.duoplay.app.presentation.components.DarkBoardCard
 import com.duoplay.app.presentation.components.PlayerSide
 import com.duoplay.app.presentation.components.markColorOn
 import com.duoplay.app.presentation.components.rememberAnimationsEnabled
@@ -78,8 +77,8 @@ fun ReversiScreen(
     // A corrupt snapshot restarts the game instead of crashing.
     var state by rememberSaveable(
         stateSaver = Saver(
-            save = { GameBoardSnapshot.encodeReversi(it.value) },
-            restore = { mutableStateOf(GameBoardSnapshot.decodeReversi(it) ?: engine.newGame()) },
+            save = { GameBoardSnapshot.encodeReversi(it) },
+            restore = { GameBoardSnapshot.decodeReversi(it) ?: engine.newGame() },
         ),
     ) { mutableStateOf(engine.newGame()) }
     var scoreOne by rememberSaveable { mutableStateOf(0) }
@@ -271,12 +270,17 @@ fun ReversiScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        bestOf = session.bestOf,
+        round = if (gameOver) null else scoreOne + scoreTwo + 1,
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = gameOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
-        // Paper board card (DESIGN_NOTE.md): coral FILLED discs with
-        // an X mark for player one, teal RINGED discs for player two.
-        // Legal moves are hinted with a dot in the mover's tint.
-        PaperBoardCard {
+        // Dark board (v1.18 redesign, spec §4.5): coral FILLED discs
+        // with an X mark for player one, teal RINGED discs for player
+        // two. Legal moves are hinted with a dot in the mover's tint.
+        DarkBoardCard {
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()

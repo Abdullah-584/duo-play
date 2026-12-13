@@ -13,13 +13,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -30,27 +32,41 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.duoplay.app.core.theme.DuoPlayShapes
 import com.duoplay.app.core.theme.DuoPlaySpacing
 import com.duoplay.app.core.theme.DuoPlayThemeTokens
+import com.duoplay.app.core.theme.DuoInk
 import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.presentation.components.DuoButton
 import com.duoplay.app.presentation.components.PlayerSide
-import com.duoplay.app.presentation.components.ScoreCard
-import com.duoplay.app.presentation.components.TurnPill
+import com.duoplay.app.presentation.components.fill
+import com.duoplay.app.presentation.components.mark
+import com.duoplay.app.presentation.components.text
+import com.duoplay.app.presentation.viewmodel.OnlineConnectionState
 
 /**
- * Shared scaffold for all 16 game screens (Phase 6, Workstream C):
- * token top bar, [ScoreCard] header, [TurnPill] stating the player to
- * move in words, online state banners, and a bottom action row.
- * Online mode shows a real state: when Supabase is not configured it
- * says so and offers local play; when it is configured it shows a
- * waiting state on the partner's turn.
+ * Shared scaffold for all 16 game screens (v1.18 UX Pilot redesign,
+ * spec §4.5): identical layout for every game — top bar (X close
+ * circle, title + "Round X · Best of Y" subtitle, refresh circle that
+ * restarts the current round), live pill, the two [GameScoreCard]s
+ * side by side, the board, a [GameHintBar] with the game's real
+ * hint/status text, and a bottom row (Exit match + Rematch).
  *
- * Behaviour is unchanged from before the restyle: the record-error
- * Retry/Dismiss actions, the haptics-gated feedback and the
- * SavedStateHandle state all work exactly as before.
+ * No timer is shown unless the game already has a real one: only
+ * Draw and Guess passes [hintTrailing] (its real per-round countdown).
+ * The §2 shared components (ScoreCard(player, score, isActive),
+ * HintBar(text, subtext), PrimaryButton, GhostButton) do not exist in
+ * DuoPlayComponents.kt yet and the spec gives no full signatures for
+ * them, so the visuals are built here in this file ([GameScoreCard],
+ * [GameHintBar]) with the same layout, and the call sites to swap are
+ * the two composables below. Behaviour is unchanged from before the
+ * restyle: the record-error Retry/Dismiss actions, the haptics-gated
+ * feedback and the SavedStateHandle state all work exactly as before.
  */
 @Composable
 fun GameScreenScaffold(
@@ -64,6 +80,11 @@ fun GameScreenScaffold(
     onPlayLocalInstead: () -> Unit,
     onBack: () -> Unit,
     onRematch: () -> Unit,
+    /**
+     * Retained for call-site compatibility: every screen passes its
+     * exit action here as well as in [onBack]. "Exit match" uses
+     * [onBack]; both are the screen's exit action today.
+     */
     onHome: () -> Unit,
     /** Display names for the two slots; role labels when unknown. */
     playerOneName: String = "Player One",
@@ -81,12 +102,13 @@ fun GameScreenScaffold(
     /** Dismisses the match-result error without retrying. */
     onDismissRecordError: (() -> Unit)? = null,
     /**
-     * The player to move, for the [TurnPill] (stated in words, never by
-     * colour alone). Null keeps the plain [turnText] line — games with
-     * no single current player (simultaneous rounds) use that.
+     * The player to move, for the active [GameScoreCard] (stated in
+     * words, never by colour alone). Null when no single player is to
+     * move — simultaneous rounds, or a finished game — and then neither
+     * card shows a turn line.
      */
     turnPlayer: PlayerSide? = null,
-    /** Display name of [turnPlayer]; ignored when [turnPlayer] is null. */
+    /** Display name of [turnPlayer]. Retained for call-site compatibility: the active card states the turn in words ("Your turn") rather than naming the player. */
     turnPlayerName: String? = null,
     /**
      * Whether the content column scrolls. True for every game except
@@ -96,10 +118,45 @@ fun GameScreenScaffold(
      * phones; the bottom bar and top bar stay fixed either way.
      */
     contentScrollable: Boolean = true,
+    /** Best-of length of the series, for the "Best of Y" subtitle. */
+    bestOf: Int = 3,
+    /** Current round number (1-based), for the "Round X" subtitle. Null hides the round. */
+    round: Int? = null,
+    /**
+     * Full subtitle override (games whose subtitle is not
+     * "Round X · Best of Y" — Memory Match's pairs-left line, the
+     * question/round progress of the simultaneous duels). Null uses
+     * the round/best-of subtitle.
+     */
+    subtitle: String? = null,
+    /** Live online connection state, for the pill under the top bar. */
+    onlineConnection: OnlineConnectionState = OnlineConnectionState.OFFLINE,
+    /**
+     * Restarts the current round (the screens' existing reset action).
+     * Null hides the refresh circle — no dead buttons.
+     */
+    onRefresh: (() -> Unit)? = null,
+    /**
+     * Whether Rematch is enabled. The reference shows it greyed out
+     * mid-game; screens pass true once the game/series is over.
+     */
+    rematchEnabled: Boolean = true,
+    /** Secondary line under the hint text; null shows the hint alone. */
+    hintSubtext: String? = null,
+    /**
+     * Trailing value in the hint bar — only a game's real timer
+     * (Draw and Guess's per-round countdown). Null shows no trailing.
+     */
+    hintTrailing: String? = null,
     content: @Composable () -> Unit,
 ) {
     val colors = DuoPlayThemeTokens.colors
     val scrollState = rememberScrollState()
+    val subtitleText = subtitle ?: if (round != null) {
+        stringResource(R.string.games_round_best_of, round, bestOf)
+    } else {
+        stringResource(R.string.games_best_of, bestOf)
+    }
     Scaffold(
         containerColor = colors.background,
         topBar = {
@@ -121,20 +178,48 @@ fun GameScreenScaffold(
                 ) {
                     IconButton(onClick = onBack) {
                         Icon(
-                            Icons.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.back),
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.games_close),
                             tint = colors.ink,
                         )
                     }
                 }
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = colors.ink,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = DuoPlaySpacing.sm),
-                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.ink,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = subtitleText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.bodyText,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                if (onRefresh != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(colors.surface, CircleShape)
+                            .border(1.dp, colors.line, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        IconButton(onClick = onRefresh) {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = stringResource(R.string.games_refresh_round),
+                                tint = colors.ink,
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.size(48.dp))
+                }
             }
         },
         bottomBar = {
@@ -145,14 +230,16 @@ fun GameScreenScaffold(
                 horizontalArrangement = Arrangement.spacedBy(DuoPlaySpacing.sm),
             ) {
                 DuoButton(
-                    text = "Rematch",
-                    onClick = onRematch,
+                    text = stringResource(R.string.games_exit_match),
+                    onClick = onBack,
+                    primary = false,
                     modifier = Modifier.weight(1f),
                 )
                 DuoButton(
-                    text = "Home",
-                    onClick = onHome,
+                    text = stringResource(R.string.games_rematch),
+                    onClick = onRematch,
                     primary = false,
+                    enabled = rematchEnabled,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -166,34 +253,47 @@ fun GameScreenScaffold(
                 .then(if (contentScrollable) Modifier.verticalScroll(scrollState) else Modifier),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            ScoreCard(
-                playerOneName = playerOneName,
-                playerTwoName = playerTwoName,
-                scoreOne = scoreOne,
-                scoreTwo = scoreTwo,
-                leadingPlayer = when {
-                    scoreOne > scoreTwo -> PlayerSide.ONE
-                    scoreTwo > scoreOne -> PlayerSide.TWO
-                    else -> null
-                },
-            )
-            Spacer(modifier = Modifier.height(DuoPlaySpacing.sm))
-            if (turnPlayer != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    TurnPill(
-                        playerName = turnPlayerName
-                            ?: if (turnPlayer == PlayerSide.ONE) playerOneName else playerTwoName,
-                        player = turnPlayer,
+            // Live pill: online only, from the real connection state.
+            // Local/bot games show no pill.
+            if (mode == GameMode.ONLINE && onlineConfigured) {
+                when (onlineConnection) {
+                    OnlineConnectionState.CONNECTED -> LivePill(
+                        dotColor = colors.playerTwo,
+                        text = stringResource(R.string.games_live_connected, playerTwoName),
                     )
+                    OnlineConnectionState.ERROR -> LivePill(
+                        dotColor = colors.reward,
+                        text = stringResource(R.string.games_reconnecting, playerTwoName),
+                    )
+                    OnlineConnectionState.WAITING -> LivePill(
+                        dotColor = colors.playerTwo,
+                        text = stringResource(R.string.games_waiting_for_partner, playerTwoName),
+                    )
+                    OnlineConnectionState.OFFLINE -> Unit
                 }
-            } else {
-                Text(
-                    text = turnText,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.bodyText,
+                Spacer(modifier = Modifier.height(DuoPlaySpacing.sm))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(DuoPlaySpacing.sm),
+            ) {
+                GameScoreCard(
+                    player = PlayerSide.ONE,
+                    name = playerOneName,
+                    score = scoreOne,
+                    isActive = turnPlayer == PlayerSide.ONE,
+                    showWaiting = turnPlayer != null,
+                    isBot = false,
+                    modifier = Modifier.weight(1f),
+                )
+                GameScoreCard(
+                    player = PlayerSide.TWO,
+                    name = playerTwoName,
+                    score = scoreTwo,
+                    isActive = turnPlayer == PlayerSide.TWO,
+                    showWaiting = turnPlayer != null,
+                    isBot = mode == GameMode.BOT,
+                    modifier = Modifier.weight(1f),
                 )
             }
             Spacer(modifier = Modifier.height(DuoPlaySpacing.sm))
@@ -242,25 +342,6 @@ fun GameScreenScaffold(
                     }
                 }
                 Spacer(modifier = Modifier.height(DuoPlaySpacing.xs))
-            } else if (mode == GameMode.ONLINE && isPartnerTurn) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = DuoPlayShapes.card,
-                    colors = CardDefaults.cardColors(containerColor = colors.paper),
-                    border = BorderStroke(1.dp, colors.line),
-                ) {
-                    Column(modifier = Modifier.padding(DuoPlaySpacing.md)) {
-                        Text(stringResource(R.string.game_waiting_for_your_partner_s_move),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.ink,
-                        )
-                        Text(stringResource(R.string.game_your_partner_is_thinking_the_board_updat),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.bodyText,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(DuoPlaySpacing.xs))
             }
             if (recordError != null) {
                 // The finished game's result could not be saved (see
@@ -297,6 +378,185 @@ fun GameScreenScaffold(
                 Spacer(modifier = Modifier.height(DuoPlaySpacing.xs))
             }
             content()
+            Spacer(modifier = Modifier.height(DuoPlaySpacing.sm))
+            // Hint bar: the game's real hint/status text. The
+            // partner-turn subtext comes from the existing string;
+            // a caller-supplied subtext wins when one is passed.
+            val effectiveSubtext = hintSubtext ?: if (mode == GameMode.ONLINE && isPartnerTurn && onlineConfigured) {
+                stringResource(R.string.game_your_partner_is_thinking_the_board_updat)
+            } else {
+                null
+            }
+            GameHintBar(
+                text = turnText,
+                subtext = effectiveSubtext,
+                trailing = hintTrailing,
+            )
+        }
+    }
+}
+
+/** Small centred status pill under the top bar (live / reconnecting / waiting). */
+@Composable
+private fun LivePill(
+    dotColor: Color,
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    Row(
+        modifier = modifier
+            .background(colors.surface, DuoPlayShapes.chip)
+            .padding(horizontal = DuoPlaySpacing.md, vertical = DuoPlaySpacing.xs)
+            .heightIn(min = 32.dp)
+            .semantics { contentDescription = text },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(DuoPlaySpacing.xs),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .background(dotColor, CircleShape),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.ink,
+        )
+    }
+}
+
+/**
+ * One player's score card (spec §2 ScoreCard(player, score,
+ * isActive) — same layout, built here until that component lands in
+ * DuoPlayComponents.kt): avatar + big score on the top row, name and
+ * mark below, "● Your turn" in the player's text colour when active,
+ * "Waiting" muted when not. The active card gets a border in the
+ * player's fill; the inactive card has none. The mark (X/O) and the
+ * avatar shape (square/circle) travel with the colour, never colour
+ * alone.
+ */
+@Composable
+fun GameScoreCard(
+    player: PlayerSide,
+    name: String,
+    score: Int,
+    isActive: Boolean,
+    modifier: Modifier = Modifier,
+    /**
+     * True when a turn is in play (the scaffold tracks a current
+     * player): an inactive card then shows "Waiting". False for
+     * simultaneous rounds and finished games, where neither card
+     * shows a status line.
+     */
+    showWaiting: Boolean = false,
+    isBot: Boolean = false,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    val fill = player.fill(colors)
+    Card(
+        modifier = modifier,
+        shape = DuoPlayShapes.card,
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = if (isActive) BorderStroke(2.dp, fill) else null,
+    ) {
+        Column(modifier = Modifier.padding(DuoPlaySpacing.md)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(
+                            fill,
+                            if (player == PlayerSide.ONE) DuoPlayShapes.avatarSquare else DuoPlayShapes.avatarCircle,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = player.mark,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = DuoInk,
+                    )
+                }
+                Text(
+                    text = score.toString(),
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = colors.ink,
+                )
+            }
+            Spacer(modifier = Modifier.height(DuoPlaySpacing.xs))
+            Text(
+                text = "$name · ${player.mark}",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
+            )
+            if (isActive) {
+                Text(
+                    text = "● " + if (isBot) {
+                        stringResource(R.string.games_bots_turn)
+                    } else {
+                        stringResource(R.string.games_your_turn)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = player.text(colors),
+                )
+            } else if (showWaiting) {
+                // Inactive card while a turn is in play.
+                Text(
+                    text = stringResource(R.string.games_waiting),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.bodyText,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Dark pill with a bold hint and an optional muted subtext (spec §2
+ * HintBar(text, subtext) — same layout, built here until that
+ * component lands in DuoPlayComponents.kt). [trailing] is only ever a
+ * game's real timer, never an invented countdown.
+ */
+@Composable
+fun GameHintBar(
+    text: String,
+    subtext: String?,
+    modifier: Modifier = Modifier,
+    trailing: String? = null,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.surface, DuoPlayShapes.chip)
+            .padding(horizontal = DuoPlaySpacing.md, vertical = DuoPlaySpacing.sm)
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
+            )
+            if (subtext != null) {
+                Text(
+                    text = subtext,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.bodyText,
+                )
+            }
+        }
+        if (trailing != null) {
+            Text(
+                text = trailing,
+                style = MaterialTheme.typography.titleLarge,
+                color = if (colors.isDark) colors.reward else colors.playerOneText,
+            )
         }
     }
 }

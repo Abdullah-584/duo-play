@@ -9,7 +9,10 @@ import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.realtime.PostgresAction
-import io.github.jan.supabase.realtime.RealtimeChannelStatus
+import io.github.jan.supabase.realtime.RealtimeChannel
+import io.github.jan.supabase.realtime.channel
+import io.github.jan.supabase.realtime.postgresChangeFlow
+import io.github.jan.supabase.realtime.realtime
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
@@ -109,7 +112,7 @@ class SupabaseChatRepository @Inject constructor() : ChatRepository {
             }
         }
         emitUnseen()
-        val channel = supabase.realtime.channel("duoplay-messages-$pairId")
+        val channel = supabase.channel("duoplay-messages-$pairId")
         // One conflated signal per event (see SupabaseLiveMatchRepository).
         val signals = Channel<Unit>(Channel.CONFLATED)
         try {
@@ -130,7 +133,7 @@ class SupabaseChatRepository @Inject constructor() : ChatRepository {
                 launch {
                     var subscribedBefore = false
                     channel.status.collect { status ->
-                        if (status == RealtimeChannelStatus.SUBSCRIBED) {
+                        if (status == RealtimeChannel.Status.SUBSCRIBED) {
                             // First SUBSCRIBED is the join above (already
                             // caught up); a later one is a reconnect.
                             if (subscribedBefore) signals.trySend(Unit)

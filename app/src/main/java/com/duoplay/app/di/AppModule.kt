@@ -21,6 +21,7 @@ import com.duoplay.app.data.repository.SupabaseLiveMatchRepository
 import com.duoplay.app.data.repository.SupabaseMatchRepository
 import com.duoplay.app.data.repository.SupabaseNotesRepository
 import com.duoplay.app.data.repository.SupabasePairingRepository
+import com.duoplay.app.data.repository.SupabaseStreakRepository
 import com.duoplay.app.domain.repository.AuthRepository
 import com.duoplay.app.domain.repository.ChatRepository
 import com.duoplay.app.domain.repository.DailyRepository

@@ -267,19 +267,6 @@ fun ReactionScreen(
         }
     }
 
-    // Bot takes its attempt after Player One.
-    LaunchedEffect(attemptPlayer, phase, effectiveMode) {
-        if (effectiveMode == GameMode.BOT && attemptPlayer == PlayerId.TWO && phase == ReactionPhase.WAITING && !seriesOver) {
-            botPlaying = true
-            delay(900)
-            val botMs = Random.nextLong(200, 480)
-            timeTwoMs = botMs
-            lastTimeMs = botMs
-            finishRound()
-            botPlaying = false
-        }
-    }
-
     fun finishRound() {
         val one = timeOneMs
         val two = timeTwoMs
@@ -302,6 +289,19 @@ fun ReactionScreen(
         timeTwoMs = null
         attemptPlayer = PlayerId.ONE
         phase = ReactionPhase.DONE
+    }
+
+    // Bot takes its attempt after Player One.
+    LaunchedEffect(attemptPlayer, phase, effectiveMode) {
+        if (effectiveMode == GameMode.BOT && attemptPlayer == PlayerId.TWO && phase == ReactionPhase.WAITING && !seriesOver) {
+            botPlaying = true
+            delay(900)
+            val botMs = Random.nextLong(200, 480)
+            timeTwoMs = botMs
+            lastTimeMs = botMs
+            finishRound()
+            botPlaying = false
+        }
     }
 
     fun startAttempt() {
@@ -457,6 +457,17 @@ fun ReactionScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        subtitle = when {
+            seriesOver -> stringResource(R.string.games_race_finished)
+            effectiveMode == GameMode.ONLINE -> stringResource(
+                R.string.games_reaction_round_of,
+                (onlineCurrentRound ?: ONLINE_ROUNDS - 1) + 1,
+            )
+            else -> stringResource(R.string.games_reaction_round_of, roundWinners.size + 1)
+        },
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = seriesOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
         // The pad IS the board: a paper-shaped card whose fill is the

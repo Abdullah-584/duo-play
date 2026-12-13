@@ -53,6 +53,8 @@ data class DuoPlayColors(
     val tealTint: Color,
     val goldTint: Color,
     val isDark: Boolean,
+    /** Hairline border (#3A3157 in brand dark mode). */
+    val hairline: Color,
 )
 
 fun DuoPlayThemeColors.toDuoPlayColors(isDark: Boolean): DuoPlayColors = DuoPlayColors(
@@ -77,6 +79,7 @@ fun DuoPlayThemeColors.toDuoPlayColors(isDark: Boolean): DuoPlayColors = DuoPlay
     tealTint = Color(tealTint),
     goldTint = Color(goldTint),
     isDark = isDark,
+    hairline = Color(hairline),
 )
 
 /** Resolves the token set for a shop theme id in a mode (falls back to the brand theme). */
@@ -115,6 +118,12 @@ object DuoPlayShapes {
 
     /** Cards (boards, score cards). */
     val card: RoundedCornerShape = RoundedCornerShape(24.dp)
+
+    /** Hero cards (gold hero, featured cards). */
+    val hero: RoundedCornerShape = RoundedCornerShape(28.dp)
+
+    /** Buttons (v1.18 redesign, spec §1): 16dp radius, not fully rounded. */
+    val button: RoundedCornerShape = RoundedCornerShape(16.dp)
 
     /** Chips and pills. */
     val chip: RoundedCornerShape = RoundedCornerShape(50)

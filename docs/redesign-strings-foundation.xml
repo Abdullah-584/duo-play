@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DuoPlay v1.18 redesign — foundation string fragment.
+     The coordinator merges this <resources> block into
+     res/values/strings.xml at the end. These names are unique: none
+     of them exists in strings.xml yet (checked 2026-12-11). The other
+     bottom-nav labels reuse existing strings (home, profile). -->
+<resources>
+    <string name="nav_games">Games</string>
+    <string name="nav_together">Together</string>
+    <string name="nav_rewards">Rewards</string>
+</resources>

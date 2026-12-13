@@ -11,11 +11,12 @@
          dependency, and the removed colour items did nothing in a Compose
          app anyway. -->
     <style name="Theme.DuoPlay" parent="android:Theme.Material.NoActionBar">
-        <!-- windowLightStatusBar below is the light-theme startup default
-             only: MainActivity overrides the system-bar icon appearance at
+        <!-- windowLightStatusBar below is the dark-first startup
+             default (v1.18 redesign: the default theme mode is dark):
+             MainActivity overrides the system-bar icon appearance at
              runtime from the active Compose theme (dark theme needs light
              icons), so do not rely on this value after launch. -->
-        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightStatusBar">false</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <!-- Phase 6 splash: plum lid, X/O mark, DuoPlay wordmark, drawn by

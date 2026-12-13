@@ -7,6 +7,7 @@ import com.duoplay.app.core.util.DailyChallengeEngine
 import com.duoplay.app.core.util.DateUtils
 import com.duoplay.app.core.util.resolvePlayerNames
 import com.duoplay.app.domain.engine.ApplyMoveResult
+import com.duoplay.app.domain.engine.EconomyServerRules
 import com.duoplay.app.domain.engine.HeartsEngine
 import com.duoplay.app.domain.engine.MoveRejectReason
 import com.duoplay.app.domain.engine.OnlineMatchRecorder
@@ -146,6 +147,18 @@ class GameViewModel @Inject constructor(
     private val _recordError = MutableStateFlow<String?>(null)
     val recordError: StateFlow<String?> = _recordError.asStateFlow()
 
+    /**
+     * XP the last recorded match banked for this device's user (v1.19,
+     * Fix 2): the real value award_match_xp returned, shown by the
+     * Win screen as "+N XP gained". Null until the award lands (the
+     * rpc runs after the result write) or when the award failed — the
+     * Win screen then shows no XP card rather than an invented
+     * number. Reset with [resetRecorded] so a rematch never shows
+     * the previous game's XP.
+     */
+    private val _lastMatchXpGained = MutableStateFlow<Int?>(null)
+    val lastMatchXpGained: StateFlow<Int?> = _lastMatchXpGained.asStateFlow()
+
     /** Args of the last [recordMatch] call, kept so a failed write can be retried. */
     private var lastRecordArgs: Triple<PlayerId?, Int, Int>? = null
 
@@ -255,6 +268,7 @@ class GameViewModel @Inject constructor(
         _recorded.value = false
         savedStateHandle[KEY_RECORDED] = false
         _recordError.value = null
+        _lastMatchXpGained.value = null
     }
 
     /**
@@ -816,6 +830,23 @@ class GameViewModel @Inject constructor(
                             stored.id,
                         )
                     }
+                }
+            }
+            // Per-match XP (v1.19, Fix 2): one call banks XP for BOTH
+            // members server-side (win 40 / draw 20 / loss 10 / bot
+            // win 20) and returns the caller's gain, which the Win
+            // screen shows. Same result-writer rule as the hearts
+            // above: only the recording phone calls it (this block
+            // runs after the isResultWriter guard), and the server
+            // pays a match at most once, so a retry cannot double-pay.
+            // An XP failure never breaks the recorded match — the Win
+            // screen simply shows no XP card.
+            runCatching {
+                val myId = profile?.id ?: playerOneId
+                val myXp = EconomyServerRules.matchXpAmount(stored, myId, activePair)
+                if (myXp > 0) {
+                    heartsRepository.awardMatchXp(myId, pairId, stored.id, myXp)
+                        .onSuccess { _lastMatchXpGained.value = it.xpGained }
                 }
             }
             if (activePair != null) {

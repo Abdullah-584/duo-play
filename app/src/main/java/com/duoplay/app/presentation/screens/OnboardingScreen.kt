@@ -1,9 +1,7 @@
 package com.duoplay.app.presentation.screens
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.ui.res.stringResource
-import com.duoplay.app.R
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,166 +12,174 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.SportsEsports
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.duoplay.app.R
+import com.duoplay.app.core.theme.DuoPlayShapes
+import com.duoplay.app.core.theme.DuoPlayThemeTokens
+import com.duoplay.app.presentation.components.GhostButton
+import com.duoplay.app.presentation.components.PrimaryButton
 import com.duoplay.app.presentation.viewmodel.OnboardingViewModel
-import kotlinx.coroutines.launch
 
-private data class OnboardingPage(
-    val icon: ImageVector,
-    val title: String,
-    val body: String,
-)
-
-private val pages = listOf(
-    OnboardingPage(
-        icon = Icons.Filled.Group,
-        title = "Play together",
-        body = "DuoPlay is made for two. Pair with your partner using one invite code, then every game, note and chat is shared between the two of you.",
-    ),
-    OnboardingPage(
-        icon = Icons.Filled.SportsEsports,
-        title = "16 games, one app",
-        body = "Tic Tac Toe, Four in a Row, Quiz Duel, Sea Battle, Checkers and more. Play side by side on one phone, against the bot, or online when you are apart.",
-    ),
-    OnboardingPage(
-        icon = Icons.Filled.LocalFireDepartment,
-        title = "Keep the streak alive",
-        body = "Play at least one game a day to grow your streak. Earn freezes, finish daily challenges and climb the head-to-head leaderboard together.",
-    ),
-)
-
-@OptIn(ExperimentalFoundationApi::class)
+/**
+ * Welcome / onboarding (v1.18, pg-01): dark bg, logo mark, "DuoPlay",
+ * tagline, three feature pills, Create account / I already have an
+ * account, terms line.
+ *
+ * The completion wiring is unchanged: both buttons persist the
+ * profile through [OnboardingViewModel.finish] and then navigate.
+ * [onCreateAccount] opens the auth screen in sign-up mode and
+ * [onSignIn] in sign-in mode; when either is null the caller falls
+ * back to [onGetStarted] (the pre-redesign behaviour), so the
+ * existing call site keeps working.
+ *
+ * The old pager and its display-name field are gone, per pg-01.
+ * The name is still collected where it belongs — the profile created
+ * at sign-in / sign-up keeps its name, and it stays editable in
+ * Profile ("Edit profile").
+ */
 @Composable
 fun OnboardingScreen(
     viewModel: OnboardingViewModel = hiltViewModel(),
     onGetStarted: () -> Unit,
+    onCreateAccount: (() -> Unit)? = null,
+    onSignIn: (() -> Unit)? = null,
 ) {
-    val pagerState = rememberPagerState(pageCount = { pages.size })
-    val scope = rememberCoroutineScope()
+    val colors = DuoPlayThemeTokens.colors
     val onboardingState by viewModel.state.collectAsState()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .background(colors.background)
+            .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Spacer(modifier = Modifier.weight(1f))
+        DuoPlayLogoMark(size = 120.dp)
         Spacer(modifier = Modifier.height(32.dp))
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.weight(1f),
-        ) { index ->
-            val page = pages[index]
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(120.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    androidx.compose.material3.Icon(
-                        imageVector = page.icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(56.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.height(32.dp))
-                Text(
-                    text = page.title,
-                    style = MaterialTheme.typography.headlineLarge,
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = page.body,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (index == pages.lastIndex) {
-                    // Profile step (Phase 2, offline mode): the name
-                    // collected here is persisted through
-                    // AuthRepository.ensureProfile, so the app has a real
-                    // profile id and name from the start. Prefilled with
-                    // the name from sign-in / sign-up.
-                    Spacer(modifier = Modifier.height(24.dp))
-                    OutlinedTextField(
-                        value = onboardingState.displayName,
-                        onValueChange = { viewModel.setDisplayName(it) },
-                        label = { Text(stringResource(R.string.onboarding_your_name)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
-        Row(
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            repeat(pages.size) { index ->
-                Box(
-                    modifier = Modifier
-                        .padding(4.dp)
-                        .size(if (index == pagerState.currentPage) 24.dp else 8.dp, 8.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (index == pagerState.currentPage) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outline,
-                        ),
-                )
-            }
-        }
+        Text(
+            text = stringResource(R.string.app_name),
+            style = MaterialTheme.typography.displayLarge,
+            color = colors.ink,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.redesign_onboarding_tagline),
+            style = MaterialTheme.typography.bodyLarge,
+            color = colors.bodyText,
+            textAlign = TextAlign.Center,
+        )
         Spacer(modifier = Modifier.height(24.dp))
-        onboardingState.error?.let { error ->
-            Text(text = error, color = MaterialTheme.colorScheme.error)
-            Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FeaturePill(
+                icon = Icons.Filled.SportsEsports,
+                iconTint = colors.playerOne,
+                text = stringResource(R.string.redesign_onboarding_games_pill),
+            )
+            FeaturePill(
+                icon = Icons.Filled.LocalFireDepartment,
+                iconTint = colors.reward,
+                text = stringResource(R.string.redesign_onboarding_streaks_pill),
+            )
+            FeaturePill(
+                icon = Icons.Filled.Favorite,
+                iconTint = colors.playerOne,
+                text = stringResource(R.string.redesign_onboarding_hearts_pill),
+            )
         }
-        if (pagerState.currentPage < pages.lastIndex) {
-            Button(
-                onClick = { scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) } },
-                modifier = Modifier.fillMaxWidth(),
+        Spacer(modifier = Modifier.weight(1f))
+        onboardingState.error?.let { error ->
+            AuthErrorBanner(
+                title = stringResource(R.string.redesign_onboarding_error_title),
+                message = error,
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+        if (onboardingState.saving) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(stringResource(R.string.next))
-            }
-            TextButton(onClick = { viewModel.finish(onGetStarted) }) {
-                Text(stringResource(R.string.skip))
+                CircularProgressIndicator(color = colors.playerOne)
             }
         } else {
-            Button(
-                onClick = { viewModel.finish(onGetStarted) },
+            PrimaryButton(
+                text = stringResource(R.string.redesign_onboarding_create_account),
+                onClick = {
+                    viewModel.finish { onCreateAccount?.invoke() ?: onGetStarted() }
+                },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !onboardingState.saving,
-            ) {
-                if (onboardingState.saving) CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                else Text(stringResource(R.string.get_started))
-            }
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            GhostButton(
+                text = stringResource(R.string.redesign_onboarding_have_account),
+                onClick = {
+                    viewModel.finish { onSignIn?.invoke() ?: onGetStarted() }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = stringResource(R.string.redesign_onboarding_terms),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.bodyText,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun FeaturePill(
+    icon: ImageVector,
+    iconTint: Color,
+    text: String,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .background(colors.surface, DuoPlayShapes.chip)
+            .border(1.dp, colors.line, DuoPlayShapes.chip)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.ink,
+        )
     }
 }

@@ -245,6 +245,13 @@ fun QuizDuelScreen(
     }
 
     // Bot answers the same question after a pause.
+    fun advance() {
+        index++
+        selected = null
+        phase = QuizPhase.PLAYER_ONE
+        questionStartMs = System.currentTimeMillis()
+    }
+
     LaunchedEffect(phase, index) {
         if (effectiveMode == GameMode.BOT && phase == QuizPhase.PLAYER_TWO && question != null && started) {
             botAnswering = true
@@ -257,13 +264,6 @@ fun QuizDuelScreen(
             botAnswering = false
             advance()
         }
-    }
-
-    fun advance() {
-        index++
-        selected = null
-        phase = QuizPhase.PLAYER_ONE
-        questionStartMs = System.currentTimeMillis()
     }
 
     fun answer(optionIndex: Int) {
@@ -387,6 +387,18 @@ fun QuizDuelScreen(
         onBack = onExit,
         onRematch = { startGame() },
         onHome = onExit,
+        subtitle = when {
+            displayDuelOver -> stringResource(R.string.games_duel_complete)
+            effectiveMode == GameMode.ONLINE -> stringResource(
+                R.string.games_quiz_question_of,
+                (onlineDisplayQ ?: (onlineCount - 1)) + 1,
+                onlineCount,
+            )
+            else -> stringResource(R.string.games_quiz_question_of, index + 1, questions.size)
+        },
+        onlineConnection = onlineConnection,
+        onRefresh = { startGame() },
+        rematchEnabled = displayDuelOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
         if (effectiveMode == GameMode.ONLINE) {

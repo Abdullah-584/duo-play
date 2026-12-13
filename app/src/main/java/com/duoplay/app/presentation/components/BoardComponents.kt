@@ -99,6 +99,58 @@ fun PaperBoardCard(
 }
 
 /**
+ * The light board card (v1.18 redesign, spec §1/§4.5): a white
+ * `#FFFFFF` card for the light-paper family (Tic Tac Toe). White in
+ * both modes — the reference shows the white board on the dark plum
+ * background — with the same 28 dp corners and shadow as
+ * [PaperBoardCard]. Pieces on it always use the theme's P1/P2
+ * colours, so shop themes still restyle the board.
+ */
+@Composable
+fun LightBoardCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Card(
+        modifier = modifier,
+        shape = DuoPlayShapes.sheet,
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(DuoPlaySpacing.md),
+            content = content,
+        )
+    }
+}
+
+/**
+ * The dark board card (v1.18 redesign, spec §4.5): the dark surface
+ * for the disc-board family (Four in a Row, Reversi, Checkers), with
+ * a hairline border where the reference shows one. Empty holes/cells
+ * on it use the background token, which is darker than the surface in
+ * both modes.
+ */
+@Composable
+fun DarkBoardCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = DuoPlayThemeTokens.colors
+    Card(
+        modifier = modifier,
+        shape = DuoPlayShapes.card,
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = BorderStroke(1.dp, colors.line),
+    ) {
+        Column(
+            modifier = Modifier.padding(DuoPlaySpacing.md),
+            content = content,
+        )
+    }
+}
+
+/**
  * A token-styled filter chip (mode pickers, brush sizes, card
  * filters). Selected: player-one tint with player-one text; unselected:
  * paper with body text and a line border. Replaces the default

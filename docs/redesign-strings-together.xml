@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Redesign v1.18 — Together section (Notes / Chat / Treats) string fragment.
+  The coordinator merges this into res/values/strings.xml. Every name here
+  is new (checked against the existing strings.xml); do not add a name that
+  already exists there — reuse the existing one instead.
+-->
+<resources>
+    <string name="together_eyebrow">TOGETHER</string>
+    <string name="together_shared_notes_title">Shared notes</string>
+    <string name="together_treats_dares_title">Treats &amp; Dares</string>
+    <string name="together_partner">Partner</string>
+    <string name="together_today">Today</string>
+    <string name="together_yesterday">Yesterday</string>
+    <string name="together_search_notes">Search notes</string>
+    <string name="together_filter_all">All</string>
+    <string name="together_filter_checklists">Checklists</string>
+    <string name="together_filter_reminders">Reminders</string>
+    <string name="together_section_pinned">Pinned</string>
+    <string name="together_section_recent">Recent</string>
+    <string name="together_pinned_note">Pinned note</string>
+    <string name="together_untitled_note">Untitled note</string>
+    <string name="together_edited_time">Edited %1$s</string>
+    <string name="together_pin_note">Pin</string>
+    <string name="together_unpin_note">Unpin</string>
+    <string name="together_no_matching_notes">No notes match this search or filter.</string>
+    <string name="together_note_shared_with">Note · Shared with %1$s</string>
+    <string name="together_checklist_done">Checklist · %1$d of %2$d done</string>
+    <string name="together_time_just_now">Just now</string>
+    <string name="together_time_minutes_ago">%1$d min ago</string>
+    <string name="together_time_hours_ago">%1$dh ago</string>
+    <string name="together_time_days_ago">%1$dd ago</string>
+    <string name="together_reminder_today">Today %1$s</string>
+    <string name="together_reminder_tomorrow">Tomorrow %1$s</string>
+    <string name="together_private_space">Private space</string>
+    <string name="together_quick_your_move">Your move!</string>
+    <string name="together_message_partner">Message %1$s</string>
+    <string name="together_send_a_dare">Send a dare</string>
+    <string name="together_request_history">Request history</string>
+    <string name="together_incoming_request">Incoming request</string>
+    <string name="together_write_your_own">Write your own</string>
+    <string name="together_custom_treat_from">A custom treat from %1$s</string>
+    <string name="together_dare_from">A dare from %1$s</string>
+    <string name="together_write_a_dare">Write a dare for your partner</string>
+    <string name="together_dare_cost">Costs %1$d Hearts · Completing earns your partner %2$d Hearts</string>
+    <string name="together_send_dare">Send dare</string>
+    <string name="together_need_hearts_dare">You need %1$d Hearts to send a dare</string>
+    <string name="together_need_hearts">Need %1$d hearts</string>
+    <string name="together_cost_hearts">%1$d hearts</string>
+    <string name="together_status_pending">Pending</string>
+    <string name="together_status_accepted">Accepted</string>
+    <string name="together_status_done">Done</string>
+    <string name="together_status_declined">Declined</string>
+    <string name="together_history_sent_to">%1$s · sent to %2$s</string>
+    <string name="together_history_from">%1$s · from %2$s</string>
+    <string name="together_cd_history">Request history</string>
+    <string name="together_cd_more_options">More options</string>
+    <string name="together_reaction">Reaction: %1$s</string>
+</resources>

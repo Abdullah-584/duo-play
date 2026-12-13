@@ -9,9 +9,21 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Diamond
+import androidx.compose.material.icons.filled.Eco
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NightlightRound
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,12 +37,20 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.duoplay.app.R
 import com.duoplay.app.core.theme.DuoPlayShapes
 import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.core.util.GameBoardSnapshot
+import com.duoplay.app.domain.engine.MemoryCard
 import com.duoplay.app.domain.engine.MemoryMatchEngine
+import com.duoplay.app.domain.engine.MemoryMatchState
 import com.duoplay.app.domain.engine.MemoryMove
 import com.duoplay.app.domain.engine.OnlineSetup
 import com.duoplay.app.domain.model.GameMode
@@ -38,9 +58,11 @@ import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.PlayerId
 import com.duoplay.app.presentation.viewmodel.GameViewModel
-import com.duoplay.app.presentation.components.PaperBoardCard
+import com.duoplay.app.presentation.components.DarkBoardCard
 import com.duoplay.app.presentation.components.PlayerSide
 import com.duoplay.app.presentation.components.fill
+import com.duoplay.app.presentation.components.mark
+import com.duoplay.app.presentation.components.markColorOn
 import com.duoplay.app.presentation.components.placementPop
 import com.duoplay.app.presentation.components.rememberAnimationsEnabled
 import com.duoplay.app.presentation.components.rememberGatedHaptics
@@ -83,8 +105,8 @@ fun MemoryMatchScreen(
     // A corrupt snapshot restarts the game instead of crashing.
     var state by rememberSaveable(
         stateSaver = Saver(
-            save = { GameBoardSnapshot.encodeMemoryMatch(it.value) },
-            restore = { mutableStateOf(GameBoardSnapshot.decodeMemoryMatch(it) ?: engine.newGame(pairCount = 8)) },
+            save = { GameBoardSnapshot.encodeMemoryMatch(it) },
+            restore = { GameBoardSnapshot.decodeMemoryMatch(it) ?: engine.newGame(pairCount = 8) },
         ),
     ) { mutableStateOf(engine.newGame(pairCount = 8)) }
 
@@ -104,6 +126,32 @@ fun MemoryMatchScreen(
     // from it, so both devices share one shuffled board.
     val onlineMatchId by viewModel.onlineMatchId.collectAsState()
     var setupSentMatchId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Which player owns each matched pair (pairId -> player). The
+    // engine does not store an owner, so the screen tracks it: a pair
+    // that becomes matched belongs to the player who flipped it.
+    // Encoded as one saveable String ("0:ONE,3:TWO") so it survives
+    // rotation and process death with the board snapshot.
+    var ownersEncoded by rememberSaveable { mutableStateOf("") }
+    val matchedOwners = remember(ownersEncoded) { decodeMemoryOwners(ownersEncoded) }
+    // The most recently flipped card — the "currently selected" card
+    // gets the gold border and gold-tinted background (spec §4.5).
+    var lastFlippedIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+
+    /**
+     * Applies one flip and records its side effects: a pair that
+     * becomes matched is owned by [mover], and the flipped card
+     * becomes the selected card. Returns the state unchanged for an
+     * illegal flip (no owner recorded).
+     */
+    fun applyFlip(index: Int, mover: PlayerId): MemoryMatchState {
+        val next = engine.applyMove(state, MemoryMove(index))
+        if (next == state) return state
+        ownersEncoded = encodeMemoryOwners(
+            ownersAfterFlip(state.cards, next.cards, mover, matchedOwners),
+        )
+        lastFlippedIndex = index
+        return next
+    }
 
     // The record is only a template (pair + game): its id is ignored
     // — the server returns the real match id (see GameViewModel).
@@ -164,17 +212,29 @@ fun MemoryMatchScreen(
     // of folded onto the current state. Until the setup move has
     // arrived there is nothing to replay. The turn is published from
     // the engine state after each replay, so a matched pair keeps the
-    // turn with the player who found it.
+    // turn with the player who found it. Pair ownership is derived
+    // during the same fold (a pair that becomes matched belongs to
+    // the player who flipped it), so the replayed board colours
+    // matched pairs exactly like local play does.
     LaunchedEffect(onlineMoves) {
         if (effectiveMode == GameMode.ONLINE) {
             val setup = onlineMoves.firstNotNullOfOrNull { engine.setupFromJson(it.moveJson) }
             if (setup != null) {
                 var next = engine.newGame(pairCount = setup.second, seed = setup.first)
+                var owners = emptyMap<Int, PlayerId>()
+                var lastFlip: Int? = null
                 for (move in onlineMoves) {
                     val parsed = engine.moveFromJson(move.moveJson) ?: continue
-                    next = engine.applyMove(next, parsed)
+                    val mover = next.currentPlayer
+                    val applied = engine.applyMove(next, parsed)
+                    owners = ownersAfterFlip(next.cards, applied.cards, mover, owners)
+                    lastFlip = parsed.cardIndex
+                    next = applied
                 }
                 if (next != state) state = next
+                val encoded = encodeMemoryOwners(owners)
+                if (encoded != ownersEncoded) ownersEncoded = encoded
+                if (lastFlip != lastFlippedIndex) lastFlippedIndex = lastFlip
                 viewModel.setOnlineTurn(next.currentPlayer == onlineSlot)
             }
         }
@@ -194,13 +254,15 @@ fun MemoryMatchScreen(
         if (effectiveMode == GameMode.BOT && !gameOver && state.currentPlayer == PlayerId.TWO) {
             delay(700)
             val move = engine.botMove(state, session.difficulty, kotlin.random.Random.Default)
-            state = engine.applyMove(state, move)
+            state = applyFlip(move.cardIndex, PlayerId.TWO)
         }
     }
 
     fun reset() {
         state = engine.newGame(pairCount = 8)
         setupSentMatchId = null
+        ownersEncoded = ""
+        lastFlippedIndex = null
         viewModel.resetRecorded()
         if (effectiveMode == GameMode.ONLINE) {
             startOnline()
@@ -232,7 +294,7 @@ fun MemoryMatchScreen(
         recordError = recordError,
         onRetryRecord = { viewModel.retryRecordMatch() },
         onDismissRecordError = { viewModel.clearRecordError() },
-        title = "Memory Match",
+        title = "Memory Match Duel",
         scoreOne = state.scoreOne,
         scoreTwo = state.scoreTwo,
         turnText = turnText,
@@ -259,15 +321,27 @@ fun MemoryMatchScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        subtitle = if (gameOver) {
+            stringResource(R.string.games_memory_all_found)
+        } else {
+            stringResource(
+                R.string.games_memory_pairs_left,
+                8 - state.scoreOne - state.scoreTwo,
+            )
+        },
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = gameOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
         val animationsEnabled = rememberAnimationsEnabled()
-        // Paper board card (DESIGN_NOTE.md): face-down cards are the
-        // line colour with a "?" in body text; a face-up card is paper
-        // with a border in the current player's fill; a matched pair
-        // is marigold-tinted. The pair number is ink, never colour
-        // alone. Flips pop (~120 ms), gated on the animation setting.
-        PaperBoardCard {
+        // Dark board (v1.18 redesign, spec §4.5 / pg-07): dark rounded
+        // cards on a dark container. A matched pair shows its icon in
+        // the owning player's colour with a small X/O badge; the
+        // currently selected (last flipped) card gets a gold border
+        // and a gold-tinted background; face-down cards stay plain
+        // dark with no mark at all.
+        DarkBoardCard {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(4),
                 modifier = Modifier
@@ -279,16 +353,26 @@ fun MemoryMatchScreen(
             ) {
                 itemsIndexed(state.cards) { index, card ->
                     val isFaceUp = card.isFaceUp || card.isMatched
-                    val borderColor = if (isFaceUp && !card.isMatched) {
-                        (if (state.currentPlayer == PlayerId.ONE) PlayerSide.ONE else PlayerSide.TWO)
-                            .fill(colors)
-                    } else {
-                        colors.line
+                    val isSelected = isFaceUp && !card.isMatched && index == lastFlippedIndex
+                    val owner = if (card.isMatched) matchedOwners[card.pairId] else null
+                    val ownerSide = when (owner) {
+                        PlayerId.ONE -> PlayerSide.ONE
+                        PlayerId.TWO -> PlayerSide.TWO
+                        null -> null
                     }
-                    val background = when {
-                        card.isMatched -> colors.goldTint
-                        isFaceUp -> colors.paper
+                    val borderColor = when {
+                        card.isMatched && ownerSide != null -> ownerSide.fill(colors)
+                        isSelected -> colors.reward
+                        isFaceUp -> (if (state.currentPlayer == PlayerId.ONE) PlayerSide.ONE else PlayerSide.TWO)
+                            .fill(colors)
                         else -> colors.line
+                    }
+                    val background = if (isSelected) colors.goldTint else colors.surfaceElevated
+                    val iconTint = when {
+                        card.isMatched && ownerSide != null -> ownerSide.fill(colors)
+                        isSelected -> colors.reward
+                        isFaceUp -> colors.ink
+                        else -> colors.ink
                     }
                     Box(
                         modifier = Modifier
@@ -307,7 +391,7 @@ fun MemoryMatchScreen(
                                 }
                                 if (card.isFaceUp || card.isMatched) return@clickable
                                 val mover = state.currentPlayer
-                                val next = engine.applyMove(state, MemoryMove(index))
+                                val next = applyFlip(index, mover)
                                 if (next != state) {
                                     state = next
                                     haptics.flip()
@@ -321,14 +405,45 @@ fun MemoryMatchScreen(
                                     }
                                 }
                             }
-                            .placementPop(card.isFaceUp, animationsEnabled),
+                            .placementPop(card.isFaceUp, animationsEnabled)
+                            .semantics {
+                                contentDescription = when {
+                                    card.isMatched && owner != null -> {
+                                        val ownerName = if (owner == PlayerId.ONE) nameOne else nameTwo
+                                        "Matched pair, found by $ownerName"
+                                    }
+                                    isFaceUp -> "Face-up card"
+                                    else -> "Face-down card"
+                                }
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = if (isFaceUp) card.pairId.toString() else "?",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = if (isFaceUp) colors.ink else colors.bodyText,
-                        )
+                        if (isFaceUp) {
+                            Icon(
+                                imageVector = memoryPairIcon(card.pairId),
+                                contentDescription = null,
+                                tint = iconTint,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                        if (card.isMatched && ownerSide != null) {
+                            val badgeFill = ownerSide.fill(colors)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .offset(x = 2.dp, y = 2.dp)
+                                    .size(18.dp)
+                                    .background(badgeFill, androidx.compose.foundation.shape.CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = ownerSide.mark,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = markColorOn(badgeFill),
+                                    fontSize = 10.sp,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -350,4 +465,61 @@ fun MemoryMatchScreen(
             }
         }
     }
+}
+
+/**
+ * The icon for a Memory Match pair, by pair id (0..7). The engine
+ * only stores a pair number, so the screen maps it to a fixed icon:
+ * heart, star, lightning, leaf, cloud, moon, music note, diamond.
+ * Unknown ids fall back to the star.
+ */
+private fun memoryPairIcon(pairId: Int): ImageVector = when (pairId) {
+    0 -> Icons.Filled.Favorite
+    1 -> Icons.Filled.Star
+    2 -> Icons.Filled.Bolt
+    3 -> Icons.Filled.Eco
+    4 -> Icons.Filled.Cloud
+    5 -> Icons.Filled.NightlightRound
+    6 -> Icons.Filled.MusicNote
+    7 -> Icons.Filled.Diamond
+    else -> Icons.Filled.Star
+}
+
+/**
+ * Pair ownership after one flip: every pair that is matched in
+ * [nextCards] but was not matched in [prevCards] belongs to [mover].
+ * Pairs already owned keep their owner.
+ */
+private fun ownersAfterFlip(
+    prevCards: List<MemoryCard>,
+    nextCards: List<MemoryCard>,
+    mover: PlayerId,
+    current: Map<Int, PlayerId>,
+): Map<Int, PlayerId> {
+    val updated = current.toMutableMap()
+    for ((index, card) in nextCards.withIndex()) {
+        val wasMatched = prevCards.getOrNull(index)?.isMatched == true
+        if (card.isMatched && !wasMatched) {
+            updated[card.pairId] = mover
+        }
+    }
+    return updated
+}
+
+/** Encodes pair ownership as one saveable String ("0:ONE,3:TWO"). */
+private fun encodeMemoryOwners(owners: Map<Int, PlayerId>): String =
+    owners.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value.name}" }
+
+/** Decodes [encodeMemoryOwners]; a corrupt entry is skipped, never a crash. */
+private fun decodeMemoryOwners(encoded: String): Map<Int, PlayerId> {
+    if (encoded.isBlank()) return emptyMap()
+    val owners = mutableMapOf<Int, PlayerId>()
+    for (part in encoded.split(",")) {
+        val pair = part.split(":")
+        if (pair.size != 2) continue
+        val pairId = pair[0].toIntOrNull() ?: continue
+        val player = runCatching { PlayerId.valueOf(pair[1]) }.getOrNull() ?: continue
+        owners[pairId] = player
+    }
+    return owners
 }

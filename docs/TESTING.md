@@ -38,7 +38,7 @@ done
 (The saved script is `/tmp/duoplay_test.sh` on the build VM only; it is not
 part of the zip. It also prints a per-class line and a TOTAL count.)
 
-### Result: 818/818 PASS, 0 failures (updated 2026-12-11 — AdMob removed: InterstitialGateTest (8) and the 12 AdMob/consent tests in Phase7ReleaseRulesTest were deleted with the ads, so the total fell from 838 to 818. Phase 7 had added 16 tests in Phase7ReleaseRulesTest — AdMob test-ID detection 5, release validation 3, effective-ID fallback 1, consent gate 3, delete confirmation 3, app-link placeholders 1; only the last 4 remain. Previous total 822/822 after Phase 6 on 2026-12-11)
+### Result: 873/873 PASS, 0 failures (updated 2026-12-12 — v1.19: 819 + 12 ChatUnreadTest + 20 LevelCurveTest + 4 AllTasksBonusTest + 18 AchievementsTest; verified by a clean run in a private output dir, not the agents' shared one. Previous total 819/819 after the v1.18 UX Pilot redesign on 2026-12-11.)
 
 Phase 5 added 36 tests (ReminderSchedulingTest 9, JoinDeepLinkTest 9, InterstitialGateTest 8, HapticsPolicyTest 2, DeepLinkRoutingTest 8) and Phase 6 added 63 (tokens/contrast, win-result mapping, home game picker, Tic Tac Toe board UI, title renames, board helpers, theme readability) — the per-class table below was last fully reconciled at 723 (Phase 4); the running total above is the authoritative number. No existing test was weakened or deleted in any phase — except the AdMob removal on 2026-12-11, which deleted InterstitialGateTest (8) and 12 AdMob/consent tests in Phase7ReleaseRulesTest together with the ads themselves.
 
@@ -113,7 +113,7 @@ Phase 5 added 36 tests (ReminderSchedulingTest 9, JoinDeepLinkTest 9, Interstiti
 | DailyProgressTest | 9 |
 | GameBoardSnapshotTest | 14 |
 | Phase7ReleaseRulesTest (Phase 7; 12 AdMob/consent tests removed with the ads, 2026-12-11) | 4 |
-| **Total (standalone run, 2026-12-11, after AdMob removal)** | **818** |
+| **Total (standalone run, 2026-12-11, v1.18 redesign)** | **819** |
 
 Each engine test covers win/scoring detection, draw (where applicable),
 illegal-move rejection (state unchanged), bot-move legality, and new-game

@@ -92,14 +92,14 @@ fun BingoScreen(
     // are a saveable list. A corrupt snapshot deals fresh cards.
     var cardOne by rememberSaveable(
         stateSaver = Saver(
-            save = { GameBoardSnapshot.encodeBingoCard(it.value) },
-            restore = { mutableStateOf(GameBoardSnapshot.decodeBingoCard(it) ?: engine.newCard(System.currentTimeMillis())) },
+            save = { GameBoardSnapshot.encodeBingoCard(it) },
+            restore = { GameBoardSnapshot.decodeBingoCard(it) ?: engine.newCard(System.currentTimeMillis()) },
         ),
     ) { mutableStateOf(engine.newCard(System.currentTimeMillis())) }
     var cardTwo by rememberSaveable(
         stateSaver = Saver(
-            save = { GameBoardSnapshot.encodeBingoCard(it.value) },
-            restore = { mutableStateOf(GameBoardSnapshot.decodeBingoCard(it) ?: engine.newCard(System.currentTimeMillis() + 1)) },
+            save = { GameBoardSnapshot.encodeBingoCard(it) },
+            restore = { GameBoardSnapshot.decodeBingoCard(it) ?: engine.newCard(System.currentTimeMillis() + 1) },
         ),
     ) { mutableStateOf(engine.newCard(System.currentTimeMillis() + 1)) }
     var drawnList by rememberSaveable { mutableStateOf<List<Int>>(emptyList()) }
@@ -375,6 +375,14 @@ fun BingoScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        subtitle = when {
+            duelOver -> stringResource(R.string.games_duel_complete)
+            effectiveMode == GameMode.ONLINE -> stringResource(R.string.games_bingo_duel)
+            else -> stringResource(R.string.games_bingo_round_of, round)
+        },
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = duelOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
         // The last drawn ball is a marigold pill with plum text (the

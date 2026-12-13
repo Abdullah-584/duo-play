@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Redesign v1.18 — Rewards screens strings (Challenges / Streak / Hearts / Themes).
+  FRAGMENT: do not edit res/values/strings.xml directly. The coordinator merges
+  this file into strings.xml at the end. All names are prefixed "rewards_" so
+  they cannot collide with existing names.
+-->
+<resources>
+    <!-- Rewards switcher (Challenges / Hearts) -->
+    <string name="rewards_switcher_challenges">Challenges</string>
+    <string name="rewards_switcher_streak">Streak</string>
+    <string name="rewards_switcher_hearts">Hearts</string>
+    <string name="rewards_switcher_themes">Themes</string>
+
+    <!-- Daily challenges -->
+    <string name="rewards_challenges_title">Daily challenges</string>
+    <string name="rewards_challenges_reset_in">RESETS IN %1$s</string>
+    <string name="rewards_challenges_tasks_complete">tasks complete today</string>
+    <string name="rewards_challenges_finish_bonus">Finish all three for a bonus</string>
+    <string name="rewards_challenges_bonus_sub">Bonus Hearts and XP added to your totals</string>
+    <string name="rewards_challenges_daily_challenge">Daily challenge</string>
+    <string name="rewards_challenges_todays_tasks">Today\'s tasks</string>
+    <string name="rewards_challenges_progress">%1$d of %2$d complete</string>
+    <string name="rewards_challenges_reward">Reward: +%1$d Hearts · +%2$d XP</string>
+    <string name="rewards_challenges_claimed">Claimed</string>
+    <string name="rewards_challenges_ready">Ready</string>
+    <string name="rewards_challenges_in_progress">In progress</string>
+    <string name="rewards_challenges_claim_reward">Claim reward</string>
+    <string name="rewards_challenges_bonus_title">All tasks completed bonus</string>
+    <string name="rewards_challenges_bonus_unlocks">Unlocks when all three tasks are claimed</string>
+    <string name="rewards_challenges_no_tasks">No daily tasks yet — check back soon.</string>
+
+    <!-- Streak -->
+    <string name="rewards_streak_eyebrow">KEEP IT ALIVE</string>
+    <string name="rewards_streak_best">Best: %1$d days</string>
+    <string name="rewards_streak_day_streak">day streak</string>
+    <string name="rewards_streak_complete_today">Complete today to make it %1$d.</string>
+    <string name="rewards_streak_played_today">You played today — your streak is safe.</string>
+    <string name="rewards_streak_start_today">Play today to start a new streak.</string>
+    <string name="rewards_streak_this_week">This week</string>
+    <string name="rewards_streak_of_7">%1$d of 7 days</string>
+    <string name="rewards_streak_milestones">Milestones</string>
+    <string name="rewards_streak_milestone_days">%1$d days</string>
+    <string name="rewards_streak_earned">EARNED</string>
+    <string name="rewards_streak_locked">LOCKED</string>
+    <string name="rewards_streak_milestone_progress">%1$d of %2$d</string>
+    <string name="rewards_streak_legend_completed">Completed</string>
+    <string name="rewards_streak_legend_missed">Missed</string>
+    <string name="rewards_streak_legend_today">Today</string>
+    <string name="rewards_streak_restore_missed">Day %1$s was missed. Restore it for %2$d Hearts.</string>
+    <string name="rewards_streak_restore_eligible">Eligible · You have %1$d Hearts</string>
+    <string name="rewards_streak_restore_button">Restore</string>
+    <string name="rewards_streak_freezes">Streak freezes: %1$d</string>
+    <string name="rewards_streak_previous_month">Previous month</string>
+    <string name="rewards_streak_next_month">Next month</string>
+
+    <!-- Hearts -->
+    <string name="rewards_hearts_eyebrow">VIRTUAL BALANCE</string>
+    <string name="rewards_hearts_title">Hearts</string>
+    <string name="rewards_hearts_shared_with">Shared with %1$s</string>
+    <string name="rewards_hearts_partner_fallback">your partner</string>
+    <string name="rewards_hearts_available">Hearts available</string>
+    <string name="rewards_hearts_earned_month">EARNED THIS MONTH</string>
+    <string name="rewards_hearts_spent_month">SPENT THIS MONTH</string>
+    <string name="rewards_hearts_how_to_earn">How to earn Hearts</string>
+    <string name="rewards_hearts_recent">Recent activity</string>
+    <string name="rewards_hearts_see_all">See all</string>
+    <string name="rewards_hearts_show_less">Show less</string>
+    <string name="rewards_hearts_no_activity">No hearts activity yet.</string>
+    <string name="rewards_hearts_history">Hearts history</string>
+    <string name="rewards_hearts_earn_match_win">Match wins</string>
+    <string name="rewards_hearts_earn_match_win_sub">Win a match against your partner</string>
+    <string name="rewards_hearts_earn_draw">Draws</string>
+    <string name="rewards_hearts_earn_draw_sub">Finish a match level</string>
+    <string name="rewards_hearts_earn_bot_win">Bot wins</string>
+    <string name="rewards_hearts_earn_bot_win_sub">Beat the bot in a match</string>
+    <string name="rewards_hearts_earn_participation">Match participation</string>
+    <string name="rewards_hearts_earn_participation_sub">Finish a match, even if you lose</string>
+    <string name="rewards_hearts_earn_daily_challenge">Daily challenge</string>
+    <string name="rewards_hearts_earn_daily_challenge_sub">Complete the daily challenge</string>
+    <string name="rewards_hearts_earn_daily_task">Daily task</string>
+    <string name="rewards_hearts_earn_daily_task_sub">Complete a daily task</string>
+    <string name="rewards_hearts_earn_streak_7">7-day streak milestone</string>
+    <string name="rewards_hearts_earn_streak_7_sub">Reach a 7 day streak</string>
+    <string name="rewards_hearts_earn_streak_30">30-day streak milestone</string>
+    <string name="rewards_hearts_earn_streak_30_sub">Reach a 30 day streak</string>
+    <string name="rewards_hearts_tx_match_win">Match win</string>
+    <string name="rewards_hearts_tx_match_draw">Draw</string>
+    <string name="rewards_hearts_tx_match_participation">Match participation</string>
+    <string name="rewards_hearts_tx_bot_win">Bot win</string>
+    <string name="rewards_hearts_tx_daily_challenge">Daily challenge reward</string>
+    <string name="rewards_hearts_tx_daily_task">Daily task reward</string>
+    <string name="rewards_hearts_tx_streak_7">7-day streak milestone</string>
+    <string name="rewards_hearts_tx_streak_30">30-day streak milestone</string>
+    <string name="rewards_hearts_tx_theme">Theme purchase</string>
+    <string name="rewards_hearts_tx_treat">Treat sent</string>
+    <string name="rewards_hearts_tx_dare_sent">Dare sent</string>
+    <string name="rewards_hearts_tx_dare_reward">Dare completed</string>
+    <string name="rewards_hearts_tx_restore">Streak restore</string>
+    <string name="rewards_hearts_tx_unknown">Hearts update</string>
+    <string name="rewards_hearts_time_today">Today · %1$s</string>
+    <string name="rewards_hearts_time_yesterday">Yesterday · %1$s</string>
+
+    <!-- Themes -->
+    <string name="rewards_themes_title">Themes</string>
+    <string name="rewards_themes_current">CURRENT THEME</string>
+    <string name="rewards_themes_applied">✓ Applied</string>
+    <string name="rewards_themes_all">All themes</string>
+    <string name="rewards_themes_count">%1$d themes</string>
+    <string name="rewards_themes_owned_applied">Owned · Applied</string>
+    <string name="rewards_themes_owned">Owned</string>
+    <string name="rewards_themes_buy">Buy for %1$d Hearts</string>
+    <string name="rewards_themes_price">%1$d Hearts</string>
+    <string name="rewards_themes_apply">Apply</string>
+    <string name="rewards_themes_applied_button">Applied</string>
+    <string name="rewards_themes_not_enough">Not enough hearts</string>
+    <string name="rewards_themes_preview_desc">Buttons, cards, board and results all shift to this palette.</string>
+</resources>

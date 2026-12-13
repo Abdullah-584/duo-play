@@ -64,6 +64,8 @@ object DuoPlayPalette {
     const val BACKGROUND_DARK: Long = 0xFF1C1433
     const val SURFACE_DARK: Long = 0xFF241B3A
     const val SURFACE_DARK_ELEVATED: Long = 0xFF2A2144
+    /** Hairline card border in dark mode (v1.18 redesign, spec §1): only where the reference shows a hairline. */
+    const val HAIRLINE_DARK: Long = 0xFF3A3157
     const val TEXT_DARK: Long = 0xFFF6F4FB
     const val BODY_TEXT_DARK: Long = 0xFFC9C3DB
     const val SECTION_LABEL_DARK: Long = 0xFFB3ABC9
@@ -202,6 +204,8 @@ data class DuoPlayThemeColors(
     val coralTint: Long,
     val tealTint: Long,
     val goldTint: Long,
+    /** Hairline border: #3A3157 in brand dark mode, the line colour in light mode. */
+    val hairline: Long,
 )
 
 /** The brand light token set (midnight_navy in light mode). */
@@ -228,6 +232,7 @@ fun lightBrandColors(): DuoPlayThemeColors = DuoPlayThemeColors(
     coralTint = tintFor(DuoPlayPalette.PLAYER_ONE, DuoPlayPalette.PAPER_LIGHT, 0.95),
     tealTint = tintFor(DuoPlayPalette.PLAYER_TWO, DuoPlayPalette.PAPER_LIGHT, 0.95),
     goldTint = tintFor(DuoPlayPalette.REWARD, DuoPlayPalette.PAPER_LIGHT, 0.95),
+    hairline = DuoPlayPalette.LINE_LIGHT,
 )
 
 /** The brand dark token set (midnight_navy in dark mode). Pure player colours pass for text here. */
@@ -260,6 +265,7 @@ fun darkBrandColors(): DuoPlayThemeColors = DuoPlayThemeColors(
     coralTint = tintFor(DuoPlayPalette.PLAYER_ONE, DuoPlayPalette.BACKGROUND_DARK, 0.90),
     tealTint = tintFor(DuoPlayPalette.PLAYER_TWO, DuoPlayPalette.BACKGROUND_DARK, 0.90),
     goldTint = tintFor(DuoPlayPalette.REWARD, DuoPlayPalette.BACKGROUND_DARK, 0.90),
+    hairline = DuoPlayPalette.HAIRLINE_DARK,
 )
 
 /**
@@ -317,6 +323,7 @@ fun themeColorsFor(def: ThemeShop.ThemeDef, dark: Boolean): DuoPlayThemeColors {
             coralTint = coralTint,
             tealTint = tealTint,
             goldTint = goldTint,
+            hairline = mixArgb(elevated, DuoPlayPalette.TEXT_DARK, 0.12),
         )
     } else {
         val background = def.backgroundHex
@@ -347,6 +354,7 @@ fun themeColorsFor(def: ThemeShop.ThemeDef, dark: Boolean): DuoPlayThemeColors {
             coralTint = coralTint,
             tealTint = tealTint,
             goldTint = goldTint,
+            hairline = mixArgb(paper, DuoPlayPalette.INK, 0.14),
         )
     }
 }

@@ -1,14 +1,18 @@
 package com.duoplay.app.presentation.screens.games
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -18,15 +22,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.duoplay.app.core.theme.DuoPlayShapes
-import com.duoplay.app.core.theme.DuoPlaySpacing
 import com.duoplay.app.core.theme.DuoPlayThemeTokens
 import com.duoplay.app.core.util.GameBoardSnapshot
 import com.duoplay.app.core.util.ticTacToeLastMove
@@ -37,8 +39,9 @@ import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.MatchRecord
 import com.duoplay.app.domain.model.PlayerId
-import com.duoplay.app.presentation.components.DuoPlayMotion
+import com.duoplay.app.presentation.components.LightBoardCard
 import com.duoplay.app.presentation.components.PlayerSide
+import com.duoplay.app.presentation.components.placementPop
 import com.duoplay.app.presentation.components.rememberAnimationsEnabled
 import com.duoplay.app.presentation.components.rememberGatedHaptics
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -78,8 +81,8 @@ fun TicTacToeScreen(
     // A corrupt snapshot restarts the game instead of crashing.
     var state by rememberSaveable(
         stateSaver = Saver(
-            save = { GameBoardSnapshot.encodeTicTacToe(it.value) },
-            restore = { mutableStateOf(GameBoardSnapshot.decodeTicTacToe(it) ?: engine.newGame()) },
+            save = { GameBoardSnapshot.encodeTicTacToe(it) },
+            restore = { GameBoardSnapshot.decodeTicTacToe(it) ?: engine.newGame() },
         ),
     ) { mutableStateOf(engine.newGame()) }
     var scoreOne by rememberSaveable { mutableStateOf(0) }
@@ -194,14 +197,32 @@ fun TicTacToeScreen(
     val winningLine by remember(state.board) {
         mutableStateOf(ticTacToeWinningLine(state.board))
     }
-    val popScale = remember { Animatable(1f) }
-    LaunchedEffect(lastMove) {
-        if (lastMove == null || !animationsEnabled) {
-            popScale.snapTo(1f)
-            return@LaunchedEffect
+
+    fun onCellTap(cell: Int) {
+        if (gameOver) return
+        if (effectiveMode == GameMode.BOT && state.currentPlayer == PlayerId.TWO) return
+        if (effectiveMode == GameMode.ONLINE && onlineConfigured) {
+            // Two devices: only move on this device's turn, and never
+            // while a partner move is still missing (a gap in the
+            // sequence), or the boards diverge.
+            if (!onlineIsMyTurn) return
+            if (onlineSyncState.bufferedMoves.isNotEmpty()) return
         }
-        popScale.snapTo(DuoPlayMotion.PLACEMENT_POP_PEAK)
-        popScale.animateTo(1f, tween(DuoPlayMotion.PLACEMENT_POP_MS))
+        if (cell !in 0..8) return
+        val move = TicTacToeMove(cell)
+        val mover = state.currentPlayer
+        val next = engine.applyMove(state, move)
+        if (next != state) {
+            haptics.place()
+            state = next
+            if (effectiveMode == GameMode.ONLINE) {
+                viewModel.sendOnlineMove(
+                    engine.moveToJson(move),
+                    viewModel.nextOnlineSequence(),
+                    mover,
+                )
+            }
+        }
     }
 
     GameScreenScaffold(
@@ -235,167 +256,75 @@ fun TicTacToeScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        bestOf = session.bestOf,
+        round = if (gameOver) null else scoreOne + scoreTwo + 1,
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = gameOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
-        // Paper board card (DESIGN_NOTE.md): the board/table everything
-        // is played on. Pieces are shapes, not colour alone — coral X
-        // for player one, teal O for player two.
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f),
-            shape = DuoPlayShapes.sheet,
-            colors = CardDefaults.cardColors(containerColor = colors.paper),
-            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
-        ) {
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(DuoPlaySpacing.xl)
-                    .aspectRatio(1f)
-                    .pointerInput(state, gameOver) {
-                        detectTapGestures { offset ->
-                            if (gameOver) return@detectTapGestures
-                            if (effectiveMode == GameMode.BOT && state.currentPlayer == PlayerId.TWO) return@detectTapGestures
-                            if (effectiveMode == GameMode.ONLINE && onlineConfigured) {
-                                // Two devices: only move on this device's turn,
-                                // and never while a partner move is still missing
-                                // (a gap in the sequence), or the boards diverge.
-                                if (!onlineIsMyTurn) return@detectTapGestures
-                                if (onlineSyncState.bufferedMoves.isNotEmpty()) return@detectTapGestures
+        // Light board (v1.18 redesign, spec §4.5 / pg-05): a white card
+        // with white cells. X is coral, O is teal (the theme's P1/P2
+        // colours, so shop themes restyle the pieces); an empty cell
+        // is a small gray dot. Winning cells get the winner's tint.
+        // Each cell is its own touch target with a spoken description.
+        LightBoardCard(modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (row in 0 until 3) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (col in 0 until 3) {
+                            val index = row * 3 + col
+                            val player = state.board.getOrNull(index)
+                            val isWinningCell = winningLine?.contains(index) == true
+                            val cellBackground = when {
+                                isWinningCell && player == PlayerId.ONE -> colors.coralTint
+                                isWinningCell && player == PlayerId.TWO -> colors.tealTint
+                                else -> Color.White
                             }
-                            val cell = (offset.y / (size.height / 3)).toInt() * 3 +
-                                (offset.x / (size.width / 3)).toInt()
-                            if (cell !in 0..8) return@detectTapGestures
-                            val move = TicTacToeMove(cell)
-                            val mover = state.currentPlayer
-                            val next = engine.applyMove(state, move)
-                            if (next != state) {
-                                haptics.place()
-                                state = next
-                                if (effectiveMode == GameMode.ONLINE) {
-                                    viewModel.sendOnlineMove(
-                                        engine.moveToJson(move),
-                                        viewModel.nextOnlineSequence(),
-                                        mover,
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f)
+                                    .background(cellBackground, DuoPlayShapes.avatarSquare)
+                                    .border(1.dp, colors.line, DuoPlayShapes.avatarSquare)
+                                    .clickable(enabled = !gameOver) { onCellTap(index) }
+                                    .semantics {
+                                        contentDescription = when (player) {
+                                            PlayerId.ONE -> "Cell row ${row + 1} column ${col + 1}, X"
+                                            PlayerId.TWO -> "Cell row ${row + 1} column ${col + 1}, O"
+                                            null -> "Cell row ${row + 1} column ${col + 1}, empty"
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                when (player) {
+                                    PlayerId.ONE -> Text(
+                                        text = "X",
+                                        style = MaterialTheme.typography.displayMedium,
+                                        color = colors.playerOne,
+                                        modifier = Modifier.placementPop(
+                                            if (index == lastMove) index else null,
+                                            animationsEnabled,
+                                        ),
+                                    )
+                                    PlayerId.TWO -> Text(
+                                        text = "O",
+                                        style = MaterialTheme.typography.displayMedium,
+                                        color = colors.playerTwo,
+                                        modifier = Modifier.placementPop(
+                                            if (index == lastMove) index else null,
+                                            animationsEnabled,
+                                        ),
+                                    )
+                                    null -> Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .background(colors.sectionLabel, CircleShape),
                                     )
                                 }
                             }
                         }
-                    },
-            ) {
-                val cellW = size.width / 3
-                val cellH = size.height / 3
-                val gridStroke = size.width * 0.015f
-                val pieceStroke = size.width * 0.0325f
-                val grid = colors.ink.copy(alpha = 0.16f)
-                // Hand-drawn grid: plum at low opacity, rounded caps,
-                // lines a touch off-true (as in the preview).
-                drawLine(
-                    grid,
-                    Offset(0.34f * size.width, 0.025f * size.height),
-                    Offset(0.335f * size.width, 0.975f * size.height),
-                    strokeWidth = gridStroke,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                )
-                drawLine(
-                    grid,
-                    Offset(0.665f * size.width, 0.02f * size.height),
-                    Offset(0.67f * size.width, 0.98f * size.height),
-                    strokeWidth = gridStroke,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                )
-                drawLine(
-                    grid,
-                    Offset(0.025f * size.width, 0.34f * size.height),
-                    Offset(0.975f * size.width, 0.335f * size.height),
-                    strokeWidth = gridStroke,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                )
-                drawLine(
-                    grid,
-                    Offset(0.02f * size.width, 0.665f * size.height),
-                    Offset(0.98f * size.width, 0.67f * size.height),
-                    strokeWidth = gridStroke,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                )
-                state.board.forEachIndexed { index, player ->
-                    val row = index / 3
-                    val col = index % 3
-                    val cx = col * cellW + cellW / 2
-                    val cy = row * cellH + cellH / 2
-                    val r = minOf(cellW, cellH) * 0.25f
-                    // Last-move tint: the mover's tint behind the piece.
-                    if (index == lastMove && player != null) {
-                        drawRoundRect(
-                            color = if (player == PlayerId.ONE) colors.coralTint else colors.tealTint,
-                            topLeft = Offset(col * cellW + cellW * 0.04f, row * cellH + cellH * 0.04f),
-                            size = androidx.compose.ui.geometry.Size(cellW * 0.92f, cellH * 0.92f),
-                            cornerRadius = CornerRadius(size.width * 0.045f, size.width * 0.045f),
-                        )
                     }
-                    fun drawPiece() {
-                        when (player) {
-                            PlayerId.ONE -> {
-                                drawLine(
-                                    colors.playerOne,
-                                    Offset(cx - r, cy - r),
-                                    Offset(cx + r, cy + r),
-                                    strokeWidth = pieceStroke,
-                                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                                )
-                                drawLine(
-                                    colors.playerOne,
-                                    Offset(cx + r, cy - r),
-                                    Offset(cx - r, cy + r),
-                                    strokeWidth = pieceStroke,
-                                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                                )
-                            }
-                            PlayerId.TWO -> {
-                                drawCircle(
-                                    colors.playerTwo,
-                                    radius = r,
-                                    center = Offset(cx, cy),
-                                    style = Stroke(width = pieceStroke),
-                                )
-                            }
-                            null -> Unit
-                        }
-                    }
-                    if (index == lastMove) {
-                        // Quick scale pop (~120 ms) on the placed piece,
-                        // gated on the system animation setting.
-                        withTransform({
-                            scale(popScale.value, popScale.value, Offset(cx, cy))
-                        }) {
-                            drawPiece()
-                        }
-                    } else {
-                        drawPiece()
-                    }
-                }
-                // Winning line struck through the three winning cells.
-                val line = winningLine
-                if (line != null && winner != null) {
-                    val first = line.first()
-                    val last = line.last()
-                    val start = Offset(
-                        (first % 3) * cellW + cellW / 2,
-                        (first / 3) * cellH + cellH / 2,
-                    )
-                    val end = Offset(
-                        (last % 3) * cellW + cellW / 2,
-                        (last / 3) * cellH + cellH / 2,
-                    )
-                    drawLine(
-                        if (winner == PlayerId.ONE) colors.playerOne else colors.playerTwo,
-                        start,
-                        end,
-                        strokeWidth = size.width * 0.0175f,
-                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                        alpha = 0.85f,
-                    )
                 }
             }
         }

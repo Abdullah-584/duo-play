@@ -1722,12 +1722,13 @@ standalone total is **818/818** (see the post-v1.13 note below and
    attempted blind here. Large-font and 360dp-width checks remain
    PC items (see the checklist below).
 9. **Docs.** README (this section + two-phone checklist),
-   `supabase/SETUP.md` (migration order 2→3→4→5, AdMob IDs,
-   keystore, privacy policy + account deletion, data-safety
-   pointers; the stale Google-provider step is marked removed —
-   auth is email-only since Phase 2), `docs/TESTING.md`
+   `supabase/SETUP.md` (migration order 2→3→4→5, keystore,
+   privacy policy + account deletion, data-safety pointers; the
+   stale Google-provider step is marked removed — auth is
+   email-only since Phase 2), `docs/TESTING.md`
    (838/838 + `tests_phase5.sql`), `VERSION.txt` (v1.13-phase7),
-   `local.properties.example` (admob.* + release.* properties).
+   `local.properties.example` (release.* properties only — the
+   admob.* properties were removed with the ads in v1.15).
 
 ### Post-v1.13 fixes (2026-12-11 evening, v1.14 — no app-code change)
 
@@ -1744,29 +1745,235 @@ internal-write flag must be reset to 'off' at the start of every
 authenticated block (see the file header). No app code changed;
 unit tests still 838/838 standalone.
 
-Skipped, and why: nothing in items 1-9 was skipped outright.
+### Post-v1.16 fix (2026-12-11, v1.17 — Pairing screen crash)
+
+Tapping "Pair now" crashed the app for every unpaired user: the
+Pairing screen computed "paired" as `pair?.archivedAtEpochMs == null`,
+which is also true when there is no pair at all, so the status text
+read the pair's name from a pairing that does not exist the moment
+the screen opened — and the screen also tried to navigate away as if
+paired. Fixed to check the pair exists first (the same form the Home
+screen already used). No other screen had this pattern. Unit tests
+unchanged at 818/818 standalone.
+
+### Post-v1.15 fixes (2026-12-11, v1.16 — docs only, no app-code change)
+
+The v1.15 AdMob removal deleted all ad code, but five current
+instructions still told Muhammad to do ad work: the two-phone
+checklist still said an interstitial appears after 2 finished
+games (it never does now), the Phase 7 known-limits paragraph
+still listed the UMP form as a PC item and said a consent form
+appears after a privacy message is created in the AdMob console,
+the docs list still pointed at admob.* properties that no longer
+exist in `local.properties.example`, and both data-safety pointers
+(README + `supabase/SETUP.md`) still declared an advertising ID
+collected by the AdMob SDK — the README one was also garbled
+mid-sentence. All five are fixed here: no ads, no advertising ID,
+no UMP, no AdMob account or privacy message anywhere in the
+current instructions. The Phase 5/6/7 history sections still
+describe what the ads originally were — that is history, not
+instructions. Unit tests unchanged at 818/818 standalone.
+### Phase 8 — UX Pilot redesign (2026-12-11, v1.18)
+
+Whole app restyled to the 19-screen UX Pilot reference (spec:
+`docs/REDESIGN_UXPILOT.md`, renders `docs/uxpilot-ref/pg-01.png` …
+`pg-19.png`). Dark-first palette (`#1C1433` background, `#241B3A`
+cards, coral/teal/gold — the same hex as the Phase 6 dark tokens),
+default theme mode now dark (Light/Dark/System setting kept), floating
+5-tab pill bottom nav (Home / Games / Together / Rewards / Profile).
+New screens: Games library (`games`), Daily challenges (`challenges`,
+Rewards landing), Hearts (`hearts`). Game details (lobby) restyled;
+all 16 boards + Win screen restyled (light paper Tic Tac Toe, dark
+Four in a Row / Memory / Reversi / Checkers, ScoreCards + HintBar
+scaffold); Profile / Stats / Settings / Auth / Onboarding / Pairing
+restyled; Notes / Chat / Treats restyled with section switchers.
+Presentation only — no ViewModel, repository, engine or economy
+change; Hearts amounts unchanged. Honest gaps (no fake data was
+invented): partner-online presence does not exist anywhere in the
+app, so no screen claims the partner is online and the Home bell
+shows no unread dot (no read state exists); the Win screen shows no
+XP card (no per-match XP exists — Hearts + streak only); the
+all-tasks bonus card claims no amount (no bonus payout exists in
+the economy); achievements are the 7 real milestones, not 24; the
+weekly chart is derived from the 10 recent matches. Coordinator
+fixes at merge: IconChip/ModeRow accept Material icons, GhostButton
+gained `enabled`, `onSelect` → `onSelected` call sites, nav calls
+corrected to the real Challenges/Hearts signatures, Notes switcher
+and Profile/Settings navigation wired, welcome-screen buttons open
+Auth in sign-up/sign-in mode, Profile gained a Statistics link.
+357 new strings merged into `strings.xml`. Tests 819/819 standalone
+(DuoPlayTokensTest 21, was 17). Gradle/lint/release bundle and the
+two-phone checklist remain PC items.
+
 Deliberately narrowed: item 6 has no v1 -> v2 migration (v1 schema
 unrecorded — see above); item 8 leaves interpolated strings in code
-(needs a compiler to verify the format-arg conversions); the UMP
-form, the minified bundle, lint, Room schema export and all
-device checks are PC items (Gradle cannot run here).
+(needs a compiler to verify the format-arg conversions); the
+minified bundle, lint, Room schema export and all device checks
+are PC items (Gradle cannot run here).
 
 Known limits (Phase 7, unchanged from before unless noted): daily
-XP is still unbanked (Phase 4); the 5 non-snapshot boards are still
+XP is now banked (v1.19, Fix 2 — see below); the 5 non-snapshot boards are still
 unencoded (Phase 4 item 9 partial); read failures are still
 invisible by interface design (Phase 4); no Compose screen, font,
-vector, Room migration, UMP flow or R8 output has been compiled or
-rendered anywhere yet — the first PC Gradle build is the real check
-for all of it. The UMP consent form appears only after a privacy
-message is created in the AdMob console for the real app ID.
+vector, Room migration or R8 output has been compiled or rendered
+anywhere yet — the first PC Gradle build is the real check for all
+of it. There is no UMP/consent flow any more (AdMob removed
+2026-12-11, v1.15) and no AdMob account or privacy message is
+needed.
+
+## v1.19 — the four missing bits: presence, XP, bonus, achievements (2026-12-12)
+
+Spec: `docs/FIXES_UXPILOT_GAPS.md` (all four sections). Migration
+`supabase/migration_phase6.sql` + tests `supabase/tests_phase6.sql`
+(READY FOR LIVE APPLICATION — not run against the live database);
+`supabase/schema.sql` carries the same objects identically (verified
+byte-identical). The app code and migration_phase6 MUST ship together:
+the new rpc calls (`award_match_xp`, the 4-argument `claim_daily`,
+`claim_all_tasks_bonus`) fail on an old server.
+
+### Fix 1: partner online status (Realtime presence)
+
+`PairingRepository.observePartnerOnline` joins a per-pair Realtime
+presence channel (`"duoplay-presence-<pairId>"`, supabase-kt 3.8.0
+`presenceDataFlow` / `track`, verified against the official docs) and
+reports true only while the partner's user id is in the server-sent
+presence list; it emits false first (no presence data yet), re-tracks
+on every SUBSCRIBED (a reconnect drops the old track), and untracks +
+unsubscribes when collection ends. No fallback migration was needed —
+presence is transport state, not a table — and no new dependency (the
+app already used realtime-kt). Home hero pill: teal "{partner} is
+online" / muted "Offline". Chat header: "Online · Private space" teal
+/ "Offline" muted. Online is never claimed without presence data.
+Known 3.8.0 limitation (fixed upstream in 3.9.0): after a reconnect a
+stale presence entry can briefly survive until the server's leave
+arrives, so a just-disconnected partner can read online for a few
+seconds longer than the socket lived. Home bell unread dot: real
+unread partner messages since Chat was last opened — a client-side
+DataStore last-read watermark per pair (`ChatUnread.hasUnread`;
+`ChatViewModel` advances the watermark on open). The dot shows only
+when there really are unread partner messages; the bell navigates to
+Chat as before.
+
+### Fix 2: server-banked XP + level curve
+
+Level curve — ONE formula, implemented identically in Kotlin
+(`domain/engine/LevelCurve.kt`) and SQL (`xp_threshold_for_level` /
+`level_for_xp`): XP needed to REACH level L (cumulative) =
+`25 * (L-1) * (L+2)`. L2=100, L3=250, L4=450, L5=700, L6=1000,
+L7=1350, L8=1750, L9=2200, L10=2700, L11=3250, then the formula
+continues. Progress inside a level = xp − threshold(level); next
+level at threshold(level+1). `profiles.level` is recomputed from
+`profiles.xp` in the same transaction as every XP award
+(`apply_xp_gain`), so the two can never disagree. Boundary values
+are pinned by `LevelCurveTest` (Kotlin) and `tests_phase6.sql` T1
+(SQL).
+
+XP amounts (server is the authority; the client only mirrors them in
+`EconomyServerRules`): per match — win 40, draw 20, loss 10, bot win
+20 (`award_match_xp`, idempotent per match, pays both members, returns
+the caller's gain + new total + level); daily — challenge 50–150 and
+task 50–100 in steps of 10, the engine's actual `xpReward` values
+(`DailyChallengeEngine`), banked atomically with the hearts by the
+4-argument `claim_daily` overload. The 3-argument `claim_daily` is
+unchanged (its tests_phase3 assertions still hold — re-checked by
+tests_phase6 T16). The server cannot compute the daily XP itself
+(the engine generates it with Kotlin Random seeded from the date
+hash, which Postgres cannot reproduce), so the overload validates the
+client-sent amount against the range + step and rejects anything else
+(`invalid_xp`); exposure is bounded to at most 150 XP, once per day
+per kind. Milestones bank XP too (7-day 50, 30-day 100) in the same
+transaction as their hearts (`award_milestone` redefined; hearts
+amounts, streak verification and error codes unchanged). XP has its
+own ledger (`xp_transactions`, same idempotency indexes and RLS as
+`hearts_transactions`); direct client writes to it are revoked.
+
+App: `GameViewModel.recordMatch` calls `award_match_xp` after the
+result is recorded (same slot-ONE result-writer rule as Hearts) and
+exposes the banked value as `lastMatchXpGained`; the Win screen
+shows it as a teal star card ("+N XP gained"), hidden until it lands
+— never a guessed number. Daily claims go through
+`HeartsRepository.claimDailyWithXp` and report the real banked XP in
+the confirmation message. Profile already reads the real
+`profiles.xp` / `profiles.level` (via `HomeViewModel` state); the
+Stats level card reads the same real values (`StatsScreen` takes the
+profile from `HomeViewModel`) and uses `LevelCurve` for the "X / Y
+XP" denominator and progress bar. Offline mode banks XP into
+the device XP total (`PreferencesStore`); online the server is the
+authority. Standalone tests: 873/873 (819 + 12 ChatUnreadTest + 20
+LevelCurveTest + 4 AllTasksBonusTest + 18 AchievementsTest).
+Live application note: PostgREST resolves the `claim_daily` overload
+from the arguments sent (4 args → the 4-arg version); verify the
+app's rpc call live after applying the migration.
+
+### Fix 3: all-tasks bonus (real payout)
+
+`claim_all_tasks_bonus(p_pair_id, p_date)` pays **+30 Hearts and
++50 XP**, once per day **per pair** (first claimer only), and only
+when the caller really claimed all three daily tasks for that date —
+the server verifies the three task claims from its own hearts ledger
+(`daily_task:<id>:<date>` rows) before paying and refuses with
+`not_all_tasks_claimed` otherwise; a second claim for the pair on the
+same date is refused with `already_claimed` (advisory lock per pair
+plus the per-profile unique index as backstop). Amounts are computed
+server-side, never taken from the caller. The XP is banked by the
+shared `apply_xp_gain` helper, so the level comes from the one curve
+— no inline copy of the formula lives in the bonus function. The
+bonus writes no `xp_transactions` row: the hearts ledger row
+(`daily_all_tasks_bonus:<date>`, +30) is the audit trail for the
+bonus as a whole, and the +50 XP is fixed, so the payout is
+reconstructible from it (widening the XP partial unique index would
+also change the `ON CONFLICT` arbiters in `claim_daily` and
+`award_milestone` — not worth the risk for a fixed-amount payout).
+The bonus card on the Challenges screen shows the claim button only
+when all three tasks are claimed; before that it shows "Unlocks when
+all three tasks are claimed" with the real N/3 count, and on success
+it shows the real payout. Interpretation flag: the card's (and the
+ViewModel gate's) claimed state reads the CALLER's own ledger, so a
+bonus the partner claimed is only learned on tap — the server then
+refuses with `already_claimed` and the app says "Reward already
+claimed."
+
+### Fix 4: achievements 7 → 24, all real
+
+Exactly 24 achievements, defined in `domain/model/Achievement.kt`
+as a pure `evaluate()` over stats the app already computes: wins,
+draws, games played, per-game wins, streak days, hearts earned total,
+daily-task/challenge completions, treats/dares completed. Each has
+locked/unlocked state and progress text ("5 of 7", never "12 of 10").
+The 7 original milestone names are kept where they fit (First Win,
+5 Day Streak, Draw Master, 14 Day …). `StatsViewModel`'s
+`buildMilestones` became `buildAchievements`; Profile shows the real
+"N of 24" (achieved count + `achievements.size`); Stats shows the
+same achievement chips plus the level card. No achievement claims
+progress the stats do not support.
+
+Reconciliation notes (v1.19 coordinator pass): the bonus SQL fragment
+was merged into `migration_phase6.sql` as section 6 and its tests
+into `tests_phase6.sql` as B1–B8 (after T1–T17, before the teardown;
+the B suite reuses the T suite's test UUIDs sequentially, separated
+by the teardown); the fragment files were deleted. The bonus
+function's inline level computation was replaced with the shared
+`apply_xp_gain` helper. `schema.sql` was re-mirrored and verified
+byte-identical to the merged migration. No signature conflicts
+between the four fix passes: `HeartsViewModel` carries both the Fix 2
+claim methods and Fix 3's `claimAllTasksBonus`; `Repositories.kt`
+carries `awardMatchXp`, `claimDailyWithXp` and `claimAllTasksBonus`
+with both Supabase and local implementations. Defect sweep: no
+TODO/FIXME/XXX in the touched code; the one `!!` in touched
+presentation code (`ChatScreen` error text) is guarded by a null
+check; the v1.17 PairingScreen fix is intact; no AdMob, no new
+dependencies, no fake data.
 
 ## Build it on your PC (final)
 
 Android Studio Panda 3 | 2025.3.3 (Patch 1 recommended). AGP 9.1.1 /
 Gradle 9.3.1 / Kotlin 2.4.21. First, in the Supabase SQL Editor, apply
 in order `migration_phase2.sql`, `migration_phase3.sql`,
-`migration_phase4.sql`, `migration_phase5.sql`, then run
-`tests_phase3.sql`, `tests_phase4.sql`, `tests_phase5.sql` (all three
+`migration_phase4.sql`, `migration_phase5.sql`, `migration_phase6.sql`
+(v1.19 — the new rpc calls fail on an old server, so the app code and
+this migration must ship together), then run
+`tests_phase3.sql`, `tests_phase4.sql`, `tests_phase5.sql`,
+`tests_phase6.sql` (all four
 print only PASS notices on a clean run; migrations 2–5 were applied
 live on 2026-12-11 evening and all three suites passed live the same
 evening — re-running them is safe, they are rerunnable and clean up
@@ -1810,8 +2017,8 @@ as a bug, not a "check later".
    Stats shows exactly one finished match per game, no extra draw.
 4. Rematch: after a game, Rematch on either phone starts a fresh
    game (old match ends first — no two active matches for one
-   pair+game); the interstitial appears only after 2 finished games
-   and only on leaving a finished game.
+   pair+game); no ad appears — Rematch/Home go straight to the
+   next screen (AdMob removed 2026-12-11, v1.15).
 5. Reconnect: kill the app mid-game on A, reopen — the game
    resumes from the shared match; moves made while offline appear
    after reconnect.
@@ -1855,9 +2062,10 @@ host — the form must match it): email address + display name
 (account), chat messages + notes (user content, shared with the pair
 only), game/match history (app activity), hearts/transactions
 (purchases — in-app virtual currency only, no real-money payments
-in the app), AdMob advertising ID (collected by the AdMob SDK for
-data is encrypted in transit by Supabase; data can be
-deleted in-app via Settings → Delete account AND via the web
-deletion page in `docs/account-deletion-page.md` — put that URL in
-the store listing). The app does NOT collect location, contacts,
-photos, or precise device identifiers, and does NOT sell data.
+in the app). The app shows no ads and collects no advertising ID
+(AdMob removed 2026-12-11, v1.15). Data is encrypted in transit by
+Supabase; data can be deleted in-app via Settings → Delete account
+AND via the web deletion page in `docs/account-deletion-page.md` —
+put that URL in the store listing). The app does NOT collect
+location, contacts, photos, or precise device identifiers, and
+does NOT sell data.

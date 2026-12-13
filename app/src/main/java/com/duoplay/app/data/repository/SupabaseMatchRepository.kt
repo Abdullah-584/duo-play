@@ -14,7 +14,9 @@ import com.duoplay.app.domain.repository.MatchRepository
 import com.duoplay.app.domain.repository.PairingRepository
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
+import io.github.jan.supabase.postgrest.rpc
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.SerialName

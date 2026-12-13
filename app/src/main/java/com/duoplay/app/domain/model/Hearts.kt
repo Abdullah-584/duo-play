@@ -10,6 +10,25 @@ const val REASON_MATCH_LOSS = "match_loss"
 const val REASON_BOT_WIN = "bot_win"
 const val REASON_DAILY_CHALLENGE = "daily_challenge"
 const val REASON_DAILY_TASK = "daily_task"
+/**
+ * Ledger reason for the all-tasks bonus (Fix 3, v1.19): the server
+ * writes "daily_all_tasks_bonus:<date>" (see
+ * supabase/migration_phase6.sql, section 6). It keeps the
+ * "daily_" prefix on purpose: the per-profile unique index
+ * idx_hearts_tx_one_daily_or_milestone covers reasons like
+ * 'daily_%', so the bonus is idempotent per profile by the same
+ * backstop as the daily challenge/task claims.
+ */
+const val REASON_DAILY_ALL_TASKS_BONUS = "daily_all_tasks_bonus"
+/**
+ * All-tasks bonus payout (Fix 3, v1.19): +30 Hearts and +50 XP, once
+ * per day per pair. The server function claim_all_tasks_bonus is the
+ * authority — it computes these amounts itself and never trusts a
+ * client-sent value; these constants only let the client display the
+ * reward and mirror it in offline mode.
+ */
+const val ALL_TASKS_BONUS_HEARTS = 30
+const val ALL_TASKS_BONUS_XP = 50
 const val REASON_STREAK_7 = "streak_7"
 const val REASON_STREAK_30 = "streak_30"
 const val REASON_THEME_PURCHASE = "theme_purchase"
@@ -149,4 +168,19 @@ data class ThemeOwnership(
     val themeId: String,
     @SerialName("purchased_at_epoch_ms")
     val purchasedAtEpochMs: Long = 0L,
+)
+
+/**
+ * Result of a successful all-tasks bonus claim (Fix 3, v1.19): the
+ * caller's NEW totals as returned by the server function
+ * claim_all_tasks_bonus, which pays +30 Hearts and +50 XP in one
+ * transaction. The payout itself is fixed server-side; these are the
+ * balances after it lands.
+ */
+@Serializable
+data class AllTasksBonusResult(
+    @SerialName("hearts_balance")
+    val heartsBalance: Int,
+    @SerialName("xp")
+    val xp: Int,
 )

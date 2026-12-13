@@ -18,8 +18,11 @@ import com.duoplay.app.domain.model.GameMode
 import com.duoplay.app.domain.model.GameType
 import com.duoplay.app.domain.model.PlayerId
 import com.duoplay.app.presentation.screens.AuthScreen
+import com.duoplay.app.presentation.screens.ChallengesScreen
 import com.duoplay.app.presentation.screens.ChatScreen
 import com.duoplay.app.presentation.screens.GameLobbyScreen
+import com.duoplay.app.presentation.screens.GamesLibraryScreen
+import com.duoplay.app.presentation.screens.HeartsScreen
 import com.duoplay.app.presentation.screens.HomeScreen
 import com.duoplay.app.presentation.screens.NotesScreen
 import com.duoplay.app.presentation.screens.OnboardingScreen
@@ -48,10 +51,22 @@ import com.duoplay.app.presentation.screens.games.ReversiScreen
 import com.duoplay.app.presentation.screens.games.RockPaperScissorsScreen
 import com.duoplay.app.presentation.screens.games.TicTacToeScreen
 import com.duoplay.app.presentation.screens.games.WordDuelScreen
+import com.duoplay.app.presentation.viewmodel.AuthMode
 import com.duoplay.app.presentation.viewmodel.GameViewModel
 
 sealed class DuoPlayRoute(val route: String) {
-    data object Auth : DuoPlayRoute("auth")
+    /**
+     * Auth, with an optional `mode` query argument (v1.18 redesign:
+     * the welcome screen's "Create account" opens sign-up, "I already
+     * have an account" opens sign-in). The plain "auth" route still
+     * matches (the argument has a default), so the start destination
+     * and the sign-out navigation keep working unchanged.
+     */
+    data object Auth : DuoPlayRoute("auth") {
+        const val PATTERN_WITH_MODE = "auth?mode={mode}"
+
+        fun create(mode: String = "sign_in"): String = "auth?mode=$mode"
+    }
     data object ResetPassword : DuoPlayRoute("reset-password")
     data object Onboarding : DuoPlayRoute("onboarding")
     data object Pairing : DuoPlayRoute("pairing") {
@@ -67,6 +82,12 @@ sealed class DuoPlayRoute(val route: String) {
             if (code.isBlank()) "pairing" else "pairing?code=$code"
     }
     data object Home : DuoPlayRoute("home")
+    /** Games library (spec §4.3, NEW in v1.18). */
+    data object Games : DuoPlayRoute("games")
+    /** Daily challenges, the Rewards landing (spec §4.7, NEW in v1.18). */
+    data object Challenges : DuoPlayRoute("challenges")
+    /** Hearts balance + ledger (spec §4.11, NEW in v1.18). */
+    data object Hearts : DuoPlayRoute("hearts")
     data object Lobby : DuoPlayRoute("lobby/{gameId}") {
         fun create(gameId: String): String = "lobby/$gameId"
     }
@@ -109,6 +130,72 @@ sealed class DuoPlayRoute(val route: String) {
     data object Treats : DuoPlayRoute("treats")
 }
 
+/**
+ * Five-tab mapping (spec §3), for the floating pill bottom nav wired in
+ * MainActivity. [tabForRoute] maps a destination route — a registered
+ * pattern such as "lobby/{gameId}" or a filled route such as
+ * "lobby/tic_tac_toe" — to its tab id, or null when the bottom nav is
+ * hidden there (auth / onboarding / pairing / game / result /
+ * reset-password). The lobby maps to the Games tab.
+ *
+ * | Tab id | Landing route | Active on |
+ * | home | `home` | Home |
+ * | games | `games` | Games library, Game details (lobby) |
+ * | together | `notes` | Notes, Chat, Treats |
+ * | rewards | `challenges` | Challenges, Streak, Hearts, Themes (shop) |
+ * | profile | `profile` | Profile, Stats, Settings |
+ */
+fun tabForRoute(route: String?): String? {
+    val base = route
+        ?.substringBefore("?")
+        ?.substringBefore("/")
+        ?.trim()
+        .orEmpty()
+    return when (base) {
+        DuoPlayRoute.Home.route -> "home"
+        DuoPlayRoute.Games.route,
+        DuoPlayRoute.Lobby.route.substringBefore("/") -> "games"
+
+        DuoPlayRoute.Notes.route,
+        DuoPlayRoute.Chat.route,
+        DuoPlayRoute.Treats.route -> "together"
+
+        DuoPlayRoute.Challenges.route,
+        DuoPlayRoute.Streak.route,
+        DuoPlayRoute.Hearts.route,
+        DuoPlayRoute.Shop.route -> "rewards"
+
+        DuoPlayRoute.Profile.route,
+        DuoPlayRoute.Stats.route,
+        DuoPlayRoute.Settings.route -> "profile"
+
+        else -> null
+    }
+}
+
+/** Landing route for a tab id, or null for an unknown tab id. */
+fun tabLandingRoute(tabId: String): String? = when (tabId) {
+    "home" -> DuoPlayRoute.Home.route
+    "games" -> DuoPlayRoute.Games.route
+    "together" -> DuoPlayRoute.Notes.route
+    "rewards" -> DuoPlayRoute.Challenges.route
+    "profile" -> DuoPlayRoute.Profile.route
+    else -> null
+}
+
+/**
+ * Tab navigation: single-top, popping back to the graph start so the
+ * back stack does not grow when switching tabs (spec §3). State is
+ * saved/restored so returning to a tab resumes it.
+ */
+fun NavHostController.navigateToTab(landingRoute: String) {
+    navigate(landingRoute) {
+        popUpTo(graph.startDestinationId) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
 @Composable
 fun DuoPlayNavHost(
     navController: NavHostController,
@@ -131,7 +218,7 @@ fun DuoPlayNavHost(
         val code = pendingCode ?: return@LaunchedEffect
         if (sessionState !is AuthSessionState.SignedIn) return@LaunchedEffect
         val current = navController.currentDestination?.route
-        if (current == DuoPlayRoute.Auth.route ||
+        if (current == DuoPlayRoute.Auth.PATTERN_WITH_MODE ||
             current == DuoPlayRoute.Onboarding.route
         ) return@LaunchedEffect
         pendingDeepLink.take()
@@ -144,9 +231,30 @@ fun DuoPlayNavHost(
         startDestination = startDestination,
         modifier = modifier,
     ) {
-        composable(DuoPlayRoute.Auth.route) {
+        composable(
+            route = DuoPlayRoute.Auth.PATTERN_WITH_MODE,
+            arguments = listOf(
+                navArgument("mode") {
+                    type = NavType.StringType
+                    defaultValue = "sign_in"
+                },
+            ),
+        ) { backStackEntry ->
             AuthScreen(
                 viewModel = hiltViewModel(),
+                initialMode = if (backStackEntry.arguments?.getString("mode") == "sign_up") {
+                    AuthMode.SIGN_UP
+                } else {
+                    AuthMode.SIGN_IN
+                },
+                // Back only when there is somewhere to go back to: at
+                // the start destination (signed-out launch) the back
+                // circle is hidden instead of being a dead button.
+                onBack = if (navController.previousBackStackEntry != null) {
+                    { navController.popBackStack() }
+                } else {
+                    null
+                },
                 onAuthenticated = {
                     // Phase 5: a duoplay://join/CODE link opened while
                     // signed out waits here. The code is kept through
@@ -165,7 +273,7 @@ fun DuoPlayNavHost(
                     }
                     // The auth route is popped so back never returns to it.
                     navController.navigate(destination) {
-                        popUpTo(DuoPlayRoute.Auth.route) { inclusive = true }
+                        popUpTo(DuoPlayRoute.Auth.PATTERN_WITH_MODE) { inclusive = true }
                     }
                 },
                 onForgotPassword = {
@@ -182,6 +290,25 @@ fun DuoPlayNavHost(
         composable(DuoPlayRoute.Onboarding.route) {
             OnboardingScreen(
                 viewModel = hiltViewModel(),
+                // v1.18 redesign (pg-01): the welcome screen's two
+                // buttons go to auth in the matching mode. Onboarding
+                // is marked done here first (the buttons run through
+                // viewModel.finish, which only ensures the profile),
+                // so after sign-in/up the user lands on Home instead
+                // of looping back to this screen; the pairing prompt
+                // still waits on Home when unpaired.
+                onCreateAccount = {
+                    onOnboardingComplete()
+                    navController.navigate(DuoPlayRoute.Auth.create("sign_up")) {
+                        popUpTo(DuoPlayRoute.Onboarding.route) { inclusive = true }
+                    }
+                },
+                onSignIn = {
+                    onOnboardingComplete()
+                    navController.navigate(DuoPlayRoute.Auth.create("sign_in")) {
+                        popUpTo(DuoPlayRoute.Onboarding.route) { inclusive = true }
+                    }
+                },
                 onGetStarted = {
                     // First and only place onboarding is marked done:
                     // nothing set this flag before Phase 2, so every
@@ -229,6 +356,23 @@ fun DuoPlayNavHost(
             HomeScreen(
                 viewModel = hiltViewModel(),
                 onGameClick = { game -> navController.navigate(DuoPlayRoute.Lobby.create(game.id)) },
+                onNavigate = { route -> navController.navigate(route) },
+            )
+        }
+        composable(DuoPlayRoute.Games.route) {
+            GamesLibraryScreen(
+                viewModel = hiltViewModel(),
+                onGameClick = { game -> navController.navigate(DuoPlayRoute.Lobby.create(game.id)) },
+                onNavigate = { route -> navController.navigate(route) },
+            )
+        }
+        composable(DuoPlayRoute.Challenges.route) {
+            ChallengesScreen(
+                onNavigate = { route -> navController.navigate(route) },
+            )
+        }
+        composable(DuoPlayRoute.Hearts.route) {
+            HeartsScreen(
                 onNavigate = { route -> navController.navigate(route) },
             )
         }
@@ -355,6 +499,7 @@ fun DuoPlayNavHost(
                 viewModel = hiltViewModel(),
                 onBack = { navController.popBackStack() },
                 onPair = { navController.navigate(DuoPlayRoute.Pairing.route) },
+                onNavigate = { route -> navController.navigate(route) },
             )
         }
         composable(DuoPlayRoute.Chat.route) {
@@ -374,12 +519,19 @@ fun DuoPlayNavHost(
             TreatsScreen(viewModel = hiltViewModel(), onBack = { navController.popBackStack() })
         }
         composable(DuoPlayRoute.Profile.route) {
-            ProfileScreen(onBack = { navController.popBackStack() })
+            ProfileScreen(
+                onBack = { navController.popBackStack() },
+                onSettings = { navController.navigate(DuoPlayRoute.Settings.route) },
+                onPairing = { navController.navigate(DuoPlayRoute.Pairing.route) },
+                onThemes = { navController.navigate(DuoPlayRoute.Shop.route) },
+                onStats = { navController.navigate(DuoPlayRoute.Stats.route) },
+            )
         }
         composable(DuoPlayRoute.Settings.route) {
             SettingsScreen(
                 viewModel = hiltViewModel(),
                 onBack = { navController.popBackStack() },
+                onChangePassword = { navController.navigate(DuoPlayRoute.ResetPassword.route) },
                 onSignedOut = {
                     // Back to the auth screen with the whole back stack
                     // cleared, so back cannot return into signed-in screens.

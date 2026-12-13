@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
@@ -23,10 +24,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.duoplay.app.core.theme.DuoPlayTheme
 import com.duoplay.app.core.util.AuthRouting
@@ -34,6 +38,8 @@ import com.duoplay.app.core.util.PendingDeepLink
 import com.duoplay.app.data.local.PreferencesStore
 import com.duoplay.app.domain.model.AuthSessionState
 import com.duoplay.app.domain.repository.AuthRepository
+import com.duoplay.app.presentation.components.DuoBottomNav
+import com.duoplay.app.presentation.components.DuoBottomNavTabs
 import com.duoplay.app.presentation.navigation.DuoPlayNavHost
 import com.duoplay.app.presentation.viewmodel.SettingsViewModel
 import dagger.hilt.android.AndroidEntryPoint
@@ -78,11 +84,12 @@ class MainActivity : ComponentActivity() {
                 "dark" -> true
                 else -> isSystemInDarkTheme()
             }
-            // Phase 1 edge-to-edge fix: themes.xml hardcodes
-            // windowLightStatusBar=true, which draws dark (invisible) status
-            // and navigation icons over the dark Compose theme. Drive the
-            // system-bar icon appearance from the active theme instead, so
-            // light mode gets dark icons and dark mode gets light icons.
+            // Phase 1 edge-to-edge fix: the window theme defaults
+            // windowLightStatusBar to false (dark-first, v1.18), which
+            // would draw light (invisible) status and navigation icons
+            // over the light Compose theme. Drive the system-bar icon
+            // appearance from the active theme instead, so light mode
+            // gets dark icons and dark mode gets light icons.
             val view = LocalView.current
             SideEffect {
                 WindowCompat.getInsetsController(
@@ -124,6 +131,43 @@ private fun DuoPlayApp(
     onOnboardingComplete: () -> Unit,
 ) {
     val navController = rememberNavController()
+    // v1.18 redesign (spec §3): the floating pill bottom nav lives in
+    // this shell, not in the screens. It is shown ONLY on tab screens;
+    // auth, onboarding, pairing, lobby, game and result hide it. The
+    // route is the destination pattern (e.g. "lobby/{gameId}"), so
+    // the base segment before any "/" or "?" identifies the screen.
+    // "games" / "challenges" / "hearts" are new routes added by the
+    // navigation workstream; until they are registered the nav simply
+    // never lands on them, so no tab is active there.
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val baseRoute = navBackStackEntry?.destination?.route
+        ?.substringBefore("?")
+        ?.substringBefore("/")
+    val currentTab: String? = when (baseRoute) {
+        "home" -> DuoBottomNavTabs.HOME
+        "games" -> DuoBottomNavTabs.GAMES
+        "notes", "chat", "treats" -> DuoBottomNavTabs.TOGETHER
+        "challenges", "streak", "hearts", "shop" -> DuoBottomNavTabs.REWARDS
+        "profile", "stats", "settings" -> DuoBottomNavTabs.PROFILE
+        else -> null
+    }
+    val onTabSelected: (String) -> Unit = { tab ->
+        val route = when (tab) {
+            DuoBottomNavTabs.HOME -> "home"
+            DuoBottomNavTabs.GAMES -> "games"
+            DuoBottomNavTabs.TOGETHER -> "notes"
+            DuoBottomNavTabs.REWARDS -> "challenges"
+            DuoBottomNavTabs.PROFILE -> "profile"
+            else -> "home"
+        }
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
     // Null while the session is still loading or the onboarding flag
     // has not been read yet: show a loading screen instead of picking
     // a start destination we would have to take back.
@@ -149,6 +193,21 @@ private fun DuoPlayApp(
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            if (currentTab != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    DuoBottomNav(
+                        currentTab = currentTab,
+                        onTabSelected = onTabSelected,
+                    )
+                }
+            }
+        },
     ) { padding ->
         Column(
             modifier = Modifier

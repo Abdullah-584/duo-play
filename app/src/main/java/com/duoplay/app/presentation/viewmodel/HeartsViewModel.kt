@@ -6,7 +6,12 @@ import com.duoplay.app.core.util.DateUtils
 import com.duoplay.app.domain.engine.HeartsEngine
 import com.duoplay.app.domain.engine.StreakRestoreEngine
 import com.duoplay.app.domain.engine.TreatCatalog
+import com.duoplay.app.domain.model.ALL_TASKS_BONUS_HEARTS
+import com.duoplay.app.domain.model.ALL_TASKS_BONUS_XP
 import com.duoplay.app.domain.model.ChatMessage
+import com.duoplay.app.domain.model.DailyTask
+import com.duoplay.app.domain.model.REASON_DAILY_ALL_TASKS_BONUS
+import com.duoplay.app.domain.model.REASON_DAILY_TASK
 import com.duoplay.app.domain.model.DareRequest
 import com.duoplay.app.domain.model.DareStatus
 import com.duoplay.app.domain.model.HeartTransaction
@@ -27,6 +32,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
 import javax.inject.Inject
 
@@ -388,9 +395,15 @@ class HeartsViewModel @Inject constructor(
                     setMessage("Finish the daily challenge first.")
                     return@launch
                 }
-                val result = heartsRepository.claimDaily(profile.id, pair.id, date, "challenge")
-                result.onSuccess {
-                    setMessage("Challenge reward claimed: ${HeartsEngine.DAILY_CHALLENGE} hearts.")
+                // v1.19: the claim banks the hearts AND the engine's
+                // xpReward atomically (claim_daily 4-arg overload), so
+                // the XP can never land without its hearts or vice
+                // versa. The message shows the real banked amounts.
+                val result = heartsRepository.claimDailyWithXp(
+                    profile.id, pair.id, date, "challenge", challenge.xpReward,
+                )
+                result.onSuccess { claim ->
+                    setMessage("Challenge reward claimed: ${HeartsEngine.DAILY_CHALLENGE} hearts, +${claim.xpGained} XP.")
                     refresh()
                 }.onFailure { error ->
                     setMessage(error.message?.takeIf { it.isNotBlank() } ?: "Reward already claimed.")
@@ -428,15 +441,105 @@ class HeartsViewModel @Inject constructor(
                     setMessage("Finish the task first.")
                     return@launch
                 }
-                val result = heartsRepository.claimDaily(profile.id, pair.id, date, "task:$taskId")
-                result.onSuccess {
-                    setMessage("Task reward claimed: ${HeartsEngine.DAILY_TASK} hearts.")
+                // v1.19: the claim banks the hearts AND the engine's
+                // xpReward atomically (claim_daily 4-arg overload).
+                val result = heartsRepository.claimDailyWithXp(
+                    profile.id, pair.id, date, "task:$taskId", task.xpReward,
+                )
+                result.onSuccess { claim ->
+                    setMessage("Task reward claimed: ${HeartsEngine.DAILY_TASK} hearts, +${claim.xpGained} XP.")
                     refresh()
                 }.onFailure { error ->
                     setMessage(error.message?.takeIf { it.isNotBlank() } ?: "Reward already claimed.")
                 }
             } catch (e: Exception) {
                 setMessage(e.message ?: "Could not claim the reward.")
+            }
+        }
+    }
+
+    /**
+     * Claims the all-tasks bonus (+30 Hearts, +50 XP) for [date]
+     * (yyyy-MM-dd) — Fix 3, v1.19. The bonus is only honest when all
+     * three daily tasks are really claimed: this gates on the same
+     * ledger derivation the Challenges screen uses (an exact
+     * "daily_task:<id>:<date>" row per task, with the bare
+     * "daily_task" fallback for old offline rows), and the server
+     * function claim_all_tasks_bonus re-verifies the three claims
+     * from its own ledger before paying, once per day per pair.
+     * The payout shown on success is the real one: the server pays
+     * exactly +30 Hearts and +50 XP in one transaction.
+     */
+    fun claimAllTasksBonus(date: String) {
+        viewModelScope.launch {
+            try {
+                val identity = loadIdentity()
+                if (identity == null) {
+                    setMessage("No profile yet.")
+                    return@launch
+                }
+                val (profile, pair, _) = identity
+                if (pair == null) {
+                    setMessage(noPairMessage(pair))
+                    return@launch
+                }
+                if (pair.archivedAtEpochMs != null) {
+                    setMessage(noPairMessage(pair))
+                    return@launch
+                }
+                val tasks = dailyRepository.todayTasks(date)
+                if (tasks.size < 3) {
+                    setMessage("Claim all three tasks first.")
+                    return@launch
+                }
+                // Claimed state comes from the real hearts ledger, as
+                // on the Challenges screen: server rows carry
+                // "daily_task:<id>:<date>"; offline/local rows carry
+                // the bare reason with the claim time, matched by
+                // their UTC date. A bare row can only be attributed
+                // when every done task was claimed.
+                val transactions = heartsRepository.transactions(profile.id)
+                val bareTaskClaimsToday = transactions.count { tx ->
+                    tx.reason == REASON_DAILY_TASK && utcDateOf(tx.createdAtEpochMs) == date
+                }
+                val doneTasks = tasks.filter { it.isDone }
+                fun isTaskClaimed(task: DailyTask): Boolean {
+                    val exact = transactions.any { tx ->
+                        tx.reason == "$REASON_DAILY_TASK:${task.id}:$date"
+                    }
+                    if (exact) return true
+                    return bareTaskClaimsToday > 0 &&
+                        bareTaskClaimsToday >= doneTasks.size &&
+                        task.isDone
+                }
+                if (tasks.count { isTaskClaimed(it) } < 3) {
+                    setMessage("Claim all three tasks first.")
+                    return@launch
+                }
+                // Already claimed today (by either member — the bonus
+                // is once per day per pair): say so instead of
+                // calling the server again.
+                val bonusClaimed = transactions.any { tx ->
+                    (tx.reason == REASON_DAILY_ALL_TASKS_BONUS ||
+                        tx.reason == "$REASON_DAILY_ALL_TASKS_BONUS:$date") &&
+                        utcDateOf(tx.createdAtEpochMs) == date
+                }
+                if (bonusClaimed) {
+                    setMessage("Reward already claimed.")
+                    return@launch
+                }
+                val result = heartsRepository.claimAllTasksBonus(profile.id, pair.id, date)
+                result.onSuccess {
+                    setMessage(
+                        "All-tasks bonus claimed: +$ALL_TASKS_BONUS_HEARTS hearts " +
+                            "and +$ALL_TASKS_BONUS_XP XP.",
+                    )
+                    refresh()
+                }.onFailure { error ->
+                    setMessage(error.message?.takeIf { it.isNotBlank() } ?: "Reward already claimed.")
+                }
+            } catch (e: Exception) {
+                setMessage(e.message ?: "Could not claim the bonus.")
             }
         }
     }
@@ -543,6 +646,12 @@ class HeartsViewModel @Inject constructor(
                 setMessage(e.message ?: "Could not restore the streak.")
             }
         }
+    }
+
+    /** UTC calendar date (yyyy-MM-dd) of a ledger timestamp, or "" when unset. */
+    private fun utcDateOf(epochMs: Long): String {
+        if (epochMs <= 0L) return ""
+        return Instant.ofEpochMilli(epochMs).atZone(ZoneOffset.UTC).toLocalDate().toString()
     }
 
     private suspend fun sendChatMessage(pairId: String, senderId: String, text: String) {

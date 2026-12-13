@@ -1,5 +1,6 @@
 package com.duoplay.app.domain.repository
 
+import com.duoplay.app.domain.model.AllTasksBonusResult
 import com.duoplay.app.domain.model.AuthSessionState
 import com.duoplay.app.domain.model.ChatMessage
 import com.duoplay.app.domain.model.DailyChallenge
@@ -103,6 +104,25 @@ interface PairingRepository {
      * cancels the subscription when its scope ends.
      */
     fun observeMyPair(): Flow<Pair?>
+
+    /**
+     * Live stream of whether the partner of [pairId] is currently
+     * online, from real presence data — never a guess.
+     *
+     * The Supabase implementation joins a per-pair Realtime presence
+     * channel ("duoplay-presence-<pairId>"), tracks this device's own
+     * presence on it, and reports true only while the partner's user
+     * id is in the channel's presence list (see
+     * supabase-kt 3.8.0 `RealtimeChannel.presenceDataFlow` /
+     * `track`). It emits false first (no presence data yet), then
+     * the live value on every join/leave; it emits nothing when
+     * Supabase is unconfigured, when [pairId] is a placeholder, or
+     * when the pair has no second player yet. The collector cancels
+     * the subscription (untrack + unsubscribe) when its scope ends.
+     * The local implementation emits false once: offline the partner
+     * shares this phone, so there is no remote presence to report.
+     */
+    fun observePartnerOnline(pairId: String): Flow<Boolean>
 
     /**
      * Adds the second player BY NAME on this same phone (offline mode
@@ -274,6 +294,69 @@ interface HeartsRepository {
      * Online this calls the claim_daily server function.
      */
     suspend fun claimDaily(profileId: String, pairId: String, date: String, kind: String): Result<Int>
+
+    /**
+     * Result of a server-banked XP award (v1.19, Fix 2): the XP this
+     * call banked for the caller, their new total XP, and their level
+     * recomputed from that total on the server.
+     */
+    data class XpAward(
+        val xpGained: Int,
+        val totalXp: Int,
+        val level: Int,
+    )
+
+    /**
+     * Banks per-match XP for a finished match (v1.19, Fix 2). Online
+     * this calls the award_match_xp server function, which pays BOTH
+     * members from the stored match row (win 40 / draw 20 / loss 10 /
+     * bot win 20) and returns the caller's gain; the [xp] argument is
+     * the caller's expected amount (see EconomyServerRules
+     * .matchXpAmount) and is ignored online. A second call for the
+     * same match pays 0. Offline the local implementation banks [xp]
+     * into the device XP total (see PreferencesStore xp).
+     */
+    suspend fun awardMatchXp(profileId: String, pairId: String, matchId: String, xp: Int): Result<XpAward>
+
+    /**
+     * Result of a daily claim that banks hearts AND XP atomically
+     * (v1.19, Fix 2): the new hearts balance plus the XP this claim
+     * banked, the new total XP, and the level recomputed from it.
+     */
+    data class DailyClaimResult(
+        val heartsBalance: Int,
+        val xpGained: Int,
+        val totalXp: Int,
+        val level: Int,
+    )
+
+    /**
+     * Claims a daily reward AND its XP atomically (v1.19, Fix 2).
+     * Online this calls the 4-argument claim_daily overload, which
+     * banks the hearts (challenge 15, task 5) and the XP in one
+     * transaction; [xp] is the engine's xpReward for the kind
+     * (challenge 50-150, task 50-100, steps of 10 — the server
+     * validates the range and step and rejects anything else).
+     * Fails when the same kind was already claimed on that date.
+     * Offline the local implementation claims the hearts as
+     * [claimDaily] does and banks [xp] into the device XP total.
+     */
+    suspend fun claimDailyWithXp(profileId: String, pairId: String, date: String, kind: String, xp: Int): Result<DailyClaimResult>
+
+    /**
+     * Claims the all-tasks bonus for [date] (yyyy-MM-dd): +30 Hearts
+     * and +50 XP, once per day per pair (Fix 3, v1.19). The caller
+     * must really have claimed all three daily tasks for that date —
+     * the server verifies the three task claims from its own ledger
+     * before paying, and refuses a second claim for the pair on the
+     * same date. Online this calls the claim_all_tasks_bonus server
+     * function and returns the caller's new hearts balance and xp.
+     * Offline the local implementation credits the same amounts and
+     * records the claim once per day. The caller must gate on the
+     * three tasks being claimed (see
+     * HeartsViewModel.claimAllTasksBonus); the server re-checks.
+     */
+    suspend fun claimAllTasksBonus(profileId: String, pairId: String, date: String): Result<AllTasksBonusResult>
 
     suspend fun ownedThemes(profileId: String): Set<String>
     suspend fun equippedTheme(profileId: String): String

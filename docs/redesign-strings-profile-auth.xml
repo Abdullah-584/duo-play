@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fragment for the v1.18 UX Pilot redesign (Profile / Auth screens).
+     Merge into res/values/strings.xml at the end of the redesign.
+     Every name is prefixed redesign_ and was checked against the
+     existing strings.xml names, so there are no collisions. -->
+<resources>
+    <!-- Onboarding (pg-01) -->
+    <string name="redesign_onboarding_tagline">Play Together. Grow Together.</string>
+    <string name="redesign_onboarding_games_pill">16 games</string>
+    <string name="redesign_onboarding_streaks_pill">Daily streaks</string>
+    <string name="redesign_onboarding_hearts_pill">Shared Hearts</string>
+    <string name="redesign_onboarding_create_account">Create account</string>
+    <string name="redesign_onboarding_have_account">I already have an account</string>
+    <string name="redesign_onboarding_terms">By continuing you agree to the Terms and Privacy Policy.</string>
+    <string name="redesign_onboarding_error_title">We couldn’t save your profile</string>
+    <string name="redesign_cd_logo">DuoPlay logo</string>
+
+    <!-- Auth (pg-02) -->
+    <string name="redesign_auth_welcome_back">Welcome back</string>
+    <string name="redesign_auth_create_title">Create account</string>
+    <string name="redesign_auth_subtitle_with_partner">Sign in to keep your streak going with %1$s.</string>
+    <string name="redesign_auth_subtitle_generic">Sign in to sync games, notes and chat with your partner. Local games on this phone work without signing in.</string>
+    <string name="redesign_auth_subtitle_signup">Create your account to start playing together.</string>
+    <string name="redesign_auth_signin_failed_title">We couldn’t sign you in</string>
+    <string name="redesign_auth_signup_failed_title">We couldn’t create your account</string>
+    <string name="redesign_auth_email_label">EMAIL</string>
+    <string name="redesign_auth_password_label">PASSWORD</string>
+    <string name="redesign_auth_name_label">YOUR NAME</string>
+    <string name="redesign_auth_sign_in">Sign in</string>
+    <string name="redesign_auth_new_to_duoplay">New to DuoPlay?</string>
+    <string name="redesign_auth_create_account_link">Create account</string>
+    <string name="redesign_auth_have_account">Already have an account?</string>
+    <string name="redesign_auth_sign_in_link">Sign in</string>
+    <string name="redesign_auth_show_password">Show password</string>
+    <string name="redesign_auth_hide_password">Hide password</string>
+    <string name="redesign_auth_confirmation_body">Your account was created. We sent a confirmation link to %1$s. Tap it, then sign in here.</string>
+
+    <!-- Reset password -->
+    <string name="redesign_reset_title">Reset password</string>
+    <string name="redesign_reset_subtitle">Enter the email you signed up with and we will send you a link to set a new password.</string>
+    <string name="redesign_reset_failed_title">We couldn’t send the reset email</string>
+    <string name="redesign_reset_sent_body">If an account exists for %1$s, a password reset link is on its way. Tap the link in the email, then set a new password.</string>
+
+    <!-- Statistics (pg-16) -->
+    <string name="redesign_stats_your_record">YOUR RECORD</string>
+    <string name="redesign_stats_title">Statistics</string>
+    <string name="redesign_stats_week">Week</string>
+    <string name="redesign_stats_month">Month</string>
+    <string name="redesign_stats_total_games">TOTAL GAMES</string>
+    <string name="redesign_stats_across_games">Across %1$d games</string>
+    <string name="redesign_stats_win_rate">WIN RATE</string>
+    <string name="redesign_stats_win_rate_all">%1$s, all time</string>
+    <string name="redesign_stats_win_rate_week">%1$s, last 7 days</string>
+    <string name="redesign_stats_win_rate_month">%1$s, last 30 days</string>
+    <string name="redesign_stats_head_to_head">Head-to-head</string>
+    <string name="redesign_stats_leads">%1$s leads</string>
+    <string name="redesign_stats_tied">Tied</string>
+    <string name="redesign_stats_wins_label">%1$s wins</string>
+    <string name="redesign_stats_draws_label">Draws</string>
+    <string name="redesign_stats_win_rate_chart">%1$s win rate</string>
+    <string name="redesign_stats_last_6_weeks">Last 6 weeks</string>
+    <string name="redesign_stats_last_10">Last 10 matches</string>
+    <string name="redesign_stats_you_win">%1$s win</string>
+    <string name="redesign_stats_partner_win">%1$s win</string>
+    <string name="redesign_stats_draw">Draw</string>
+    <string name="redesign_stats_no_weekly_data">No matches in the last 6 weeks yet.</string>
+    <string name="redesign_stats_per_game">Per game</string>
+    <string name="redesign_stats_level">LEVEL %1$d</string>
+    <string name="redesign_stats_xp">%1$d / %2$d XP</string>
+    <string name="redesign_stats_hearts_this_month">%1$d Hearts this month</string>
+
+    <!-- Profile (pg-17) -->
+    <string name="redesign_profile_player_one">Player 1</string>
+    <string name="redesign_profile_level_xp">Level %1$d · %2$d XP</string>
+    <string name="redesign_profile_edit">Edit profile</string>
+    <string name="redesign_profile_partner">Partner: %1$s</string>
+    <string name="redesign_profile_connected_since">Connected since %1$s</string>
+    <string name="redesign_profile_connected">Connected</string>
+    <string name="redesign_profile_no_partner">No partner yet</string>
+    <string name="redesign_profile_no_partner_body">Pair with your partner to play together, share notes and keep a streak.</string>
+    <string name="redesign_profile_pair_now">Pair with your partner</string>
+    <string name="redesign_profile_view">View</string>
+    <string name="redesign_profile_games">Games</string>
+    <string name="redesign_profile_win_rate">Win rate</string>
+    <string name="redesign_profile_day_streak">Day streak</string>
+    <string name="redesign_profile_achievements_of">%1$d of %2$d</string>
+    <string name="redesign_profile_current_theme">CURRENT THEME</string>
+    <string name="redesign_profile_change">Change</string>
+
+    <!-- Settings (pg-18) -->
+    <string name="redesign_settings_account">ACCOUNT</string>
+    <string name="redesign_settings_daily_reminder">Daily 8 PM reminder</string>
+    <string name="redesign_settings_change_password">Change password</string>
+    <string name="redesign_settings_account_management">Account management</string>
+    <string name="redesign_settings_supabase_connected">Supabase connected</string>
+    <string name="redesign_settings_supabase_not_connected">Supabase not configured</string>
+    <string name="redesign_settings_supabase_connected_sub">Online play, sync and realtime are available.</string>
+    <string name="redesign_settings_sign_out_title">Sign out of DuoPlay?</string>
+    <string name="redesign_settings_version">DuoPlay %1$s</string>
+
+    <!-- Pairing -->
+    <string name="redesign_pairing_title_online">Pair with your partner</string>
+    <string name="redesign_pairing_title_offline">Add your partner</string>
+    <string name="redesign_pairing_subtitle_online">One of you creates an invite code. The other enters it or scans the QR code. That is the whole setup.</string>
+    <string name="redesign_pairing_subtitle_offline">You share one phone, so no invite code is needed. Add your partner by name and you are paired.</string>
+    <string name="redesign_pairing_paired_with">Paired with %1$s. Streak: %2$d days.</string>
+    <string name="redesign_pairing_paired">Paired. Streak: %1$d days.</string>
+    <string name="redesign_pairing_unpaired_note">You unpaired. Your shared matches, notes and chat are still saved.</string>
+    <string name="redesign_pairing_not_paired">Not paired yet. You can still play local games on this phone.</string>
+    <string name="redesign_pairing_unpair_body">You will stop playing new games together. Your shared matches, notes and chat stay saved and you can both still read them.</string>
+    <string name="redesign_pairing_error_title">Pairing didn’t work</string>
+    <string name="redesign_cd_qr_code">Invite QR code</string>
+</resources>

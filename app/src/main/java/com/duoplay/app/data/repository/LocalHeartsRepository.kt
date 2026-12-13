@@ -1,16 +1,24 @@
 package com.duoplay.app.data.repository
 
+import com.duoplay.app.domain.model.REASON_STREAK_30
+import com.duoplay.app.domain.model.REASON_STREAK_7
+
 import com.duoplay.app.data.local.AppDatabase
 import com.duoplay.app.data.local.PreferencesStore
 import com.duoplay.app.data.local.toDomain
 import com.duoplay.app.data.local.toEntity
 import com.duoplay.app.domain.engine.DareEngine
 import com.duoplay.app.domain.engine.HeartsEngine
+import com.duoplay.app.domain.engine.LevelCurve
 import com.duoplay.app.domain.engine.ThemeShop
 import com.duoplay.app.domain.engine.TreatFlow
+import com.duoplay.app.domain.model.ALL_TASKS_BONUS_HEARTS
+import com.duoplay.app.domain.model.ALL_TASKS_BONUS_XP
+import com.duoplay.app.domain.model.AllTasksBonusResult
 import com.duoplay.app.domain.model.DareRequest
 import com.duoplay.app.domain.model.DareStatus
 import com.duoplay.app.domain.model.HeartTransaction
+import com.duoplay.app.domain.model.REASON_DAILY_ALL_TASKS_BONUS
 import com.duoplay.app.domain.model.REASON_DAILY_CHALLENGE
 import com.duoplay.app.domain.model.REASON_DAILY_TASK
 import com.duoplay.app.domain.model.REASON_DARE_REWARD
@@ -131,6 +139,17 @@ class LocalHeartsRepository @Inject constructor(
         val newBalance = HeartsEngine.applyEarn(prefs.getHeartsBalanceFor(profileId), amount)
         prefs.setHeartsBalanceFor(profileId, newBalance)
         recordTransaction(newTransaction(profileId, pairId, amount, reason, matchId))
+        // v1.19: milestone XP is banked by award_milestone server-side;
+        // mirror it offline (7-day 50 XP, 30-day 100 XP). Match XP goes
+        // through awardMatchXp, not here.
+        val milestoneXp = when (reason) {
+            REASON_STREAK_7 -> 50
+            REASON_STREAK_30 -> 100
+            else -> 0
+        }
+        if (milestoneXp > 0) {
+            prefs.setXp(prefs.getXp() + milestoneXp)
+        }
         return Result.success(newBalance)
     }
 
@@ -156,6 +175,86 @@ class LocalHeartsRepository @Inject constructor(
         if (awarded.isFailure) return awarded
         prefs.setClaimedDaily(claimed + claimKey)
         return awarded
+    }
+
+    /**
+     * Per-match XP offline (v1.19, Fix 2). Offline XP is device-level
+     * (PreferencesStore keeps one XP total, not one per profile), so
+     * the banked value is the device user's XP. Idempotent per match
+     * id for the process lifetime, mirroring the server's
+     * one-award-per-match rule; a second call pays 0. (Restarting the
+     * app clears the in-memory set, so a rematch after a restart could
+     * re-bank the same match id offline — online the server is the
+     * backstop and never pays twice.)
+     */
+    private val awardedMatchXp = mutableSetOf<String>()
+
+    override suspend fun awardMatchXp(profileId: String, pairId: String, matchId: String, xp: Int): Result<HeartsRepository.XpAward> {
+        if (!awardedMatchXp.add(matchId)) {
+            val total = prefs.getXp()
+            return Result.success(HeartsRepository.XpAward(0, total, LevelCurve.levelForXp(total)))
+        }
+        val total = prefs.getXp() + xp
+        prefs.setXp(total)
+        return Result.success(HeartsRepository.XpAward(xp, total, LevelCurve.levelForXp(total)))
+    }
+
+    /**
+     * Daily claim with XP offline (v1.19, Fix 2): claims the hearts
+     * exactly as [claimDaily] does, then banks [xp] into the device
+     * XP total under its own claim key ("$date:$kind:xp"), so the XP
+     * pays at most once per day per kind even if the hearts claim
+     * somehow ran first.
+     */
+    override suspend fun claimDailyWithXp(profileId: String, pairId: String, date: String, kind: String, xp: Int): Result<HeartsRepository.DailyClaimResult> {
+        val hearts = claimDaily(profileId, pairId, date, kind)
+        if (hearts.isFailure) {
+            return Result.failure(hearts.exceptionOrNull() ?: IllegalStateException("Could not claim the daily reward."))
+        }
+        val xpKey = "$date:$kind:xp"
+        val claimed = prefs.getClaimedDaily()
+        val (gained, total) = if (xpKey in claimed) {
+            0 to prefs.getXp()
+        } else {
+            val newTotal = prefs.getXp() + xp
+            prefs.setXp(newTotal)
+            prefs.setClaimedDaily(claimed + xpKey)
+            xp to newTotal
+        }
+        return Result.success(
+            HeartsRepository.DailyClaimResult(
+                heartsBalance = hearts.getOrThrow(),
+                xpGained = gained,
+                totalXp = total,
+                level = LevelCurve.levelForXp(total),
+            ),
+        )
+    }
+
+    /**
+     * Offline all-tasks bonus (Fix 3, v1.19): credits +30 Hearts and
+     * +50 XP once per day, mirroring the server function
+     * claim_all_tasks_bonus. The three-tasks-claimed gate lives in
+     * the caller (HeartsViewModel), as with claimDaily — this method
+     * only enforces once-per-day, via the same claimed-daily set.
+     * The local profile level stays 1 (LocalAuthRepository hardcodes
+     * it), as for all other local XP; the server recomputes the level
+     * online.
+     */
+    override suspend fun claimAllTasksBonus(profileId: String, pairId: String, date: String): Result<AllTasksBonusResult> {
+        val claimKey = "$date:all_tasks_bonus"
+        val claimed = prefs.getClaimedDaily()
+        if (claimKey in claimed) {
+            return Result.failure(IllegalStateException("All-tasks bonus already claimed on $date"))
+        }
+        val awarded = award(profileId, pairId, ALL_TASKS_BONUS_HEARTS, REASON_DAILY_ALL_TASKS_BONUS)
+        if (awarded.isFailure) {
+            return Result.failure(awarded.exceptionOrNull() ?: IllegalStateException("Could not claim the bonus."))
+        }
+        val newXp = prefs.getXp() + ALL_TASKS_BONUS_XP
+        prefs.setXp(newXp)
+        prefs.setClaimedDaily(claimed + claimKey)
+        return Result.success(AllTasksBonusResult(heartsBalance = awarded.getOrThrow(), xp = newXp))
     }
 
     override suspend fun ownedThemes(profileId: String): Set<String> = prefs.getOwnedThemes()

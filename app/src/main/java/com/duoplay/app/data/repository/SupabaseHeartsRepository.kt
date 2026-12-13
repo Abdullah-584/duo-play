@@ -8,6 +8,7 @@ import com.duoplay.app.domain.engine.DareEngine
 import com.duoplay.app.domain.engine.EconomyServerRules
 import com.duoplay.app.domain.engine.ThemeShop
 import com.duoplay.app.domain.engine.TreatFlow
+import com.duoplay.app.domain.model.AllTasksBonusResult
 import com.duoplay.app.domain.model.DareRequest
 import com.duoplay.app.domain.model.DareStatus
 import com.duoplay.app.domain.model.HeartTransaction
@@ -21,7 +22,9 @@ import com.duoplay.app.domain.model.TreatStatus
 import com.duoplay.app.domain.repository.HeartsRepository
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
+import io.github.jan.supabase.postgrest.rpc
 import io.github.jan.supabase.postgrest.rpc
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -54,6 +57,21 @@ import kotlinx.serialization.Serializable
  *                         the server pays the documented amount
  *                         (win 10 / bot win 5 / draw 3 / loss 1).
  *   claimDaily()       -> claim_daily (challenge 15, task 5, once a day).
+ *   awardMatchXp()     -> award_match_xp (v1.19, Fix 2): pays both
+ *                         members from the stored match row (win 40 /
+ *                         draw 20 / loss 10 / bot win 20) and returns
+ *                         the caller's gain + new total + level.
+ *                         Idempotent per match.
+ *   claimDailyWithXp() -> claim_daily 4-argument overload (v1.19,
+ *                         Fix 2): banks the hearts AND the engine's
+ *                         xpReward atomically (challenge 50-150, task
+ *                         50-100, steps of 10 — validated server-side).
+ *                         Milestone XP (7-day 50, 30-day 100) is banked
+ *                         by award_milestone itself, so award() needs
+ *                         no change for it.
+ *   claimAllTasksBonus() -> claim_all_tasks_bonus (+30 hearts, +50 xp,
+ *                         once a day per pair, only when all three
+ *                         daily tasks are claimed).
  *   spend()            -> spend_hearts (caller's own balance only).
  *   buyTheme()         -> buy_theme (server-side price list).
  *   requestTreat()     -> request_treat (server validates the
@@ -116,6 +134,7 @@ class SupabaseHeartsRepository @Inject constructor(
             "limit_reached" in message -> "You have already used 2 restores this month."
             "wrong_cost" in message -> "The restore price changed. Please try again."
             "not_reached" in message -> "That milestone has not been reached yet."
+            "not_all_tasks_claimed" in message -> "Claim all three tasks first."
             "no_streak_to_restore" in message -> "There is no streak to restore."
             "not_eligible" in message -> "That streak cannot be restored."
             "pair_archived" in message -> "This pair is no longer active."
@@ -238,6 +257,91 @@ class SupabaseHeartsRepository @Inject constructor(
                     "claim_daily",
                     ClaimDailyParams(pairId, kind, date),
                 ).decodeSingle<Int>()
+            }
+        }
+
+    /**
+     * Per-match XP (v1.19, Fix 2): award_match_xp pays both members
+     * from the stored match row (win 40 / draw 20 / loss 10 / bot win
+     * 20) and returns the caller's gain + new total + level. The [xp]
+     * argument is the caller's expected amount and is ignored — the
+     * server computes it. A second call for the same match returns
+     * xpGained 0 with the current total and level.
+     */
+    override suspend fun awardMatchXp(profileId: String, pairId: String, matchId: String, xp: Int): Result<HeartsRepository.XpAward> =
+        runCatching {
+            SupabaseIdGuard.requireReal(profileId, "profileId").getOrThrow()
+            SupabaseIdGuard.requireReal(pairId, "pairId").getOrThrow()
+            SupabaseIdGuard.requireReal(matchId, "matchId").getOrThrow()
+            val supabase = client() ?: throw notConfigured()
+            callEconomy {
+                supabase.postgrest.rpc(
+                    "award_match_xp",
+                    MatchAwardParams(matchId),
+                ).decodeSingle<XpAwardRow>()
+            }.let { row ->
+                HeartsRepository.XpAward(
+                    xpGained = row.xpGained,
+                    totalXp = row.totalXp,
+                    level = row.level,
+                )
+            }
+        }
+
+    /**
+     * Daily claim with XP (v1.19, Fix 2): the 4-argument claim_daily
+     * overload banks the hearts and the XP atomically. The [xp]
+     * argument is DailyChallengeEngine's xpReward for the kind; it is
+     * range/step-checked client-side first (challenge 50-150, task
+     * 50-100, steps of 10) and re-checked server-side, so an amount
+     * outside the engine's range never reaches the server.
+     */
+    override suspend fun claimDailyWithXp(profileId: String, pairId: String, date: String, kind: String, xp: Int): Result<HeartsRepository.DailyClaimResult> =
+        runCatching {
+            SupabaseIdGuard.requireReal(profileId, "profileId").getOrThrow()
+            SupabaseIdGuard.requireReal(pairId, "pairId").getOrThrow()
+            if (!EconomyServerRules.isValidDailyKind(kind)) {
+                throw IllegalArgumentException("Invalid daily kind: $kind")
+            }
+            if (!EconomyServerRules.isValidDailyXp(kind, xp)) {
+                throw IllegalArgumentException("Invalid daily XP: $xp for kind $kind")
+            }
+            val supabase = client() ?: throw notConfigured()
+            callEconomy {
+                supabase.postgrest.rpc(
+                    "claim_daily",
+                    ClaimDailyXpParams(pairId, kind, date, xp),
+                ).decodeSingle<DailyClaimRow>()
+            }.let { row ->
+                HeartsRepository.DailyClaimResult(
+                    heartsBalance = row.heartsBalance,
+                    xpGained = row.xpGained,
+                    totalXp = row.totalXp,
+                    level = row.level,
+                )
+            }
+        }
+
+    /**
+     * Claims the all-tasks bonus (+30 Hearts, +50 XP, once per day
+     * per pair). The server function claim_all_tasks_bonus verifies
+     * all three task claims from its own ledger before paying and
+     * refuses a second claim for the pair on the same date; it
+     * returns the caller's new hearts balance and xp in one row.
+     * The caller (HeartsViewModel) gates on the three tasks being
+     * claimed first — the server re-checks.
+     */
+    override suspend fun claimAllTasksBonus(profileId: String, pairId: String, date: String): Result<AllTasksBonusResult> =
+        runCatching {
+            SupabaseIdGuard.requireReal(profileId, "profileId").getOrThrow()
+            SupabaseIdGuard.requireReal(pairId, "pairId").getOrThrow()
+            val supabase = client() ?: throw notConfigured()
+            callEconomy {
+                supabase.postgrest.rpc(
+                    "claim_all_tasks_bonus",
+                    ClaimAllTasksBonusParams(pairId, date),
+                ).decodeList<AllTasksBonusResult>().firstOrNull()
+                    ?: throw IllegalStateException("Bonus claim returned no result.")
             }
         }
 
@@ -444,6 +548,39 @@ private data class MatchAwardParams(
 private data class ClaimDailyParams(
     @SerialName("p_pair_id") val pairId: String,
     @SerialName("p_kind") val kind: String,
+    @SerialName("p_date") val date: String,
+)
+
+/** Parameters for the Phase 6 4-argument claim_daily overload (names must match the SQL function arguments). */
+@Serializable
+private data class ClaimDailyXpParams(
+    @SerialName("p_pair_id") val pairId: String,
+    @SerialName("p_kind") val kind: String,
+    @SerialName("p_date") val date: String,
+    @SerialName("p_xp") val xp: Int,
+)
+
+/** One row of award_match_xp's TABLE (xp_gained, total_xp, level). */
+@Serializable
+private data class XpAwardRow(
+    @SerialName("xp_gained") val xpGained: Int,
+    @SerialName("total_xp") val totalXp: Int,
+    @SerialName("level") val level: Int,
+)
+
+/** One row of the 4-argument claim_daily's TABLE (hearts_balance, xp_gained, total_xp, level). */
+@Serializable
+private data class DailyClaimRow(
+    @SerialName("hearts_balance") val heartsBalance: Int,
+    @SerialName("xp_gained") val xpGained: Int,
+    @SerialName("total_xp") val totalXp: Int,
+    @SerialName("level") val level: Int,
+)
+
+/** Parameters for claim_all_tasks_bonus (names must match the SQL function arguments). */
+@Serializable
+private data class ClaimAllTasksBonusParams(
+    @SerialName("p_pair_id") val pairId: String,
     @SerialName("p_date") val date: String,
 )
 

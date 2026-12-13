@@ -170,7 +170,8 @@ gradlew.bat bundleRelease
 Upload the AAB (`app/build/outputs/bundle/release/app-release.aab`)
 to Play. Test the minified release APK on a phone first (R8 is on):
 sign in, play a game, buy a theme (proves the Supabase rpc calls
-survived minification), and check the interstitial gate.
+survived minification). There are no ads in the app any more
+(AdMob removed 2026-12-11), so nothing ad-related needs checking.
 
 ## 8. Privacy policy + account deletion (Phase 7, required for Play)
 
@@ -188,7 +189,8 @@ survived minification), and check the interstitial gate.
    name (account), chat messages + notes (user content, shared with
    the pair only), match history (app activity), hearts/transactions
    (in-app virtual currency only — no real-money payments in the
-   app), advertising ID (collected by the AdMob SDK). Data is
+   app). The app shows no ads and collects no advertising ID
+   (AdMob removed 2026-12-11). Data is
    encrypted in transit; users can delete it in-app (Settings ->
    Delete account, type DELETE) and via the web deletion page. The
    app does NOT collect location, contacts, photos or precise device

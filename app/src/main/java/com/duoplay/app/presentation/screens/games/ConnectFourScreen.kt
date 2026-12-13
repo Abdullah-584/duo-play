@@ -4,8 +4,16 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -15,17 +23,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
 import com.duoplay.app.core.theme.DuoPlayThemeTokens
+import com.duoplay.app.core.util.connectFourLandingRow
 import com.duoplay.app.core.util.connectFourWinningLine
 import com.duoplay.app.core.util.gridLastMove
+import com.duoplay.app.presentation.components.DarkBoardCard
 import com.duoplay.app.presentation.components.DuoPlayMotion
-import com.duoplay.app.presentation.components.PaperBoardCard
 import com.duoplay.app.presentation.components.markColorOn
 import com.duoplay.app.presentation.components.rememberAnimationsEnabled
 import com.duoplay.app.presentation.components.PlayerSide
@@ -74,14 +86,18 @@ fun ConnectFourScreen(
     // A corrupt snapshot restarts the game instead of crashing.
     var state by rememberSaveable(
         stateSaver = Saver(
-            save = { GameBoardSnapshot.encodeConnectFour(it.value) },
-            restore = { mutableStateOf(GameBoardSnapshot.decodeConnectFour(it) ?: engine.newGame()) },
+            save = { GameBoardSnapshot.encodeConnectFour(it) },
+            restore = { GameBoardSnapshot.decodeConnectFour(it) ?: engine.newGame() },
         ),
     ) { mutableStateOf(engine.newGame()) }
     var scoreOne by rememberSaveable { mutableStateOf(0) }
     var scoreTwo by rememberSaveable { mutableStateOf(0) }
     // Phase 5: settings-gated haptics — off means no vibration anywhere.
     val haptics = rememberGatedHaptics(viewModel.hapticsEnabled)
+    // The column the last tap was in, for the dashed drop-preview
+    // circle (v1.18 redesign, spec §4.5): it marks where the current
+    // player's disc would land in that column.
+    var previewColumn by remember { mutableStateOf<Int?>(null) }
 
     // Live online play (strict turn mode: turns alternate by sequence
     // parity, same as Tic Tac Toe — see README, "Live online play").
@@ -151,6 +167,7 @@ fun ConnectFourScreen(
 
     fun reset() {
         state = engine.newGame()
+        previewColumn = null
         viewModel.resetRecorded()
         if (effectiveMode == GameMode.ONLINE) {
             viewModel.setOnlineTurnMode(false)
@@ -232,13 +249,39 @@ fun ConnectFourScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        bestOf = session.bestOf,
+        round = if (gameOver) null else scoreOne + scoreTwo + 1,
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = gameOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
-        // Paper board card (DESIGN_NOTE.md): coral discs with an X
-        // face mark for player one, teal discs with an O ring mark
-        // for player two — shape + mark as well as colour, and the
-        // mark colour is picked per theme accent (see markColorOn).
-        PaperBoardCard {
+        // Dark board (v1.18 redesign, spec §4.5 / pg-06): a dark card
+        // with dark holes, discs in the theme's P1/P2 colours with
+        // X/O marks, a small column chevron above each column, and a
+        // dashed circle in the current player's colour marking where
+        // a disc would land in the last-tapped column.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            for (col in 0 until 7) {
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = if (gameOver) colors.bodyText else if (state.currentPlayer == PlayerId.ONE) colors.playerOne else colors.playerTwo,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+        DarkBoardCard {
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -255,6 +298,7 @@ fun ConnectFourScreen(
                             if (onlineSyncState.bufferedMoves.isNotEmpty()) return@detectTapGestures
                         }
                         val column = (offset.x / (size.width / 7)).toInt().coerceIn(0, 6)
+                        previewColumn = column
                         val move = ConnectFourMove(column)
                         val mover = state.currentPlayer
                         val next = engine.applyMove(state, move)
@@ -311,7 +355,7 @@ fun ConnectFourScreen(
                                         style = Stroke(width = r * 0.22f),
                                     )
                                 }
-                                null -> drawCircle(colors.line, radius = r, center = Offset(cx, cy))
+                                null -> drawCircle(colors.background, radius = r, center = Offset(cx, cy))
                             }
                         }
                         if (lastMove == row to col) {
@@ -325,6 +369,32 @@ fun ConnectFourScreen(
                         } else {
                             drawDisc()
                         }
+                    }
+                }
+                // Dashed drop preview: where the current player's disc
+                // would land in the last-tapped column (nothing when
+                // the game is over or that column is full).
+                if (!gameOver) {
+                    val previewCol = previewColumn
+                    val landingRow = previewCol?.let { connectFourLandingRow(state.board, it) }
+                    if (previewCol != null && landingRow != null) {
+                        val cx = previewCol * cellW + cellW / 2
+                        val cy = landingRow * cellH + cellH / 2
+                        val r = minOf(cellW, cellH) * 0.38f
+                        val previewColor = if (state.currentPlayer == PlayerId.ONE) {
+                            colors.playerOne
+                        } else {
+                            colors.playerTwo
+                        }
+                        drawCircle(
+                            color = previewColor,
+                            radius = r,
+                            center = Offset(cx, cy),
+                            style = Stroke(
+                                width = r * 0.18f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
+                            ),
+                        )
                     }
                 }
                 // Winning line struck through the four winning cells.

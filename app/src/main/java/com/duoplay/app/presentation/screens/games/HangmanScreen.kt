@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.res.stringResource
+import com.duoplay.app.R
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -82,8 +84,8 @@ fun HangmanScreen(
     // A corrupt snapshot restarts the game instead of crashing.
     var state by rememberSaveable(
         stateSaver = Saver(
-            save = { GameBoardSnapshot.encodeHangman(it.value) },
-            restore = { mutableStateOf(GameBoardSnapshot.decodeHangman(it) ?: engine.newGame(random = kotlin.random.Random.Default)) },
+            save = { GameBoardSnapshot.encodeHangman(it) },
+            restore = { GameBoardSnapshot.decodeHangman(it) ?: engine.newGame(random = kotlin.random.Random.Default) },
         ),
     ) { mutableStateOf(engine.newGame(random = kotlin.random.Random.Default)) }
     var round by rememberSaveable { mutableStateOf(1) }
@@ -202,16 +204,6 @@ fun HangmanScreen(
         )
     }
 
-    // Bot guesses on its rounds. State is a key so the bot keeps guessing
-    // after each of its letters until the round ends.
-    LaunchedEffect(guesser, round, effectiveMode, state) {
-        if (effectiveMode == GameMode.BOT && guesser == PlayerId.TWO && !roundOver && !duelOver) {
-            kotlinx.coroutines.delay(800)
-            val pick = engine.botMove(state, session.difficulty, kotlin.random.Random.Default)
-                ?: return@LaunchedEffect
-            guessLetter(pick)
-        }
-    }
 
     LaunchedEffect(duelOver) {
         if (duelOver) {
@@ -280,6 +272,17 @@ fun HangmanScreen(
             roundOver = true
         } else {
             message = if (correct) "$letter is in the word." else "$letter is not in the word."
+        }
+    }
+
+    // Bot guesses on its rounds. State is a key so the bot keeps guessing
+    // after each of its letters until the round ends.
+    LaunchedEffect(guesser, round, effectiveMode, state) {
+        if (effectiveMode == GameMode.BOT && guesser == PlayerId.TWO && !roundOver && !duelOver) {
+            kotlinx.coroutines.delay(800)
+            val pick = engine.botMove(state, session.difficulty, kotlin.random.Random.Default)
+                ?: return@LaunchedEffect
+            guessLetter(pick)
         }
     }
 
@@ -366,6 +369,14 @@ fun HangmanScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        subtitle = if (displayDuelOver) {
+            stringResource(R.string.games_duel_complete)
+        } else {
+            stringResource(R.string.games_hangman_round_of, displayRound)
+        },
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = displayDuelOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
         if (effectiveMode == GameMode.ONLINE && onlineDuelOver) {

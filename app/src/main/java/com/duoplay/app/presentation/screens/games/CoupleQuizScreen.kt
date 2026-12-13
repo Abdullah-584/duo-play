@@ -95,7 +95,7 @@ fun CoupleQuizScreen(
     var index by rememberSaveable { mutableStateOf(0) }
     var answersOne by rememberSaveable { mutableStateOf<List<Int>>(emptyList()) }
     var answersTwo by rememberSaveable { mutableStateOf<List<Int>>(emptyList()) }
-    var phase by remember { mutableStateOf(QuizPhase.PLAYER_ONE) }
+    var phase by remember { mutableStateOf(CoupleQuizPhase.PLAYER_ONE) }
     var scoreOne by rememberSaveable { mutableStateOf(0) }
     var scoreTwo by rememberSaveable { mutableStateOf(0) }
     var quizDone by rememberSaveable { mutableStateOf(false) }
@@ -224,7 +224,7 @@ fun CoupleQuizScreen(
         index = 0
         answersOne = emptyList()
         answersTwo = emptyList()
-        phase = QuizPhase.PLAYER_ONE
+        phase = CoupleQuizPhase.PLAYER_ONE
         scoreOne = 0
         scoreTwo = 0
         quizDone = false
@@ -234,9 +234,9 @@ fun CoupleQuizScreen(
     fun answer(optionIndex: Int) {
         haptics.tap()
         if (question == null || quizDone) return
-        if (phase == QuizPhase.PLAYER_ONE) {
+        if (phase == CoupleQuizPhase.PLAYER_ONE) {
             answersOne = answersOne + optionIndex
-            phase = QuizPhase.PLAYER_TWO
+            phase = CoupleQuizPhase.PLAYER_TWO
         } else {
             answersTwo = answersTwo + optionIndex
             if (index + 1 >= questions.size) {
@@ -245,7 +245,7 @@ fun CoupleQuizScreen(
                 quizDone = true
             } else {
                 index++
-                phase = QuizPhase.PLAYER_ONE
+                phase = CoupleQuizPhase.PLAYER_ONE
             }
         }
     }
@@ -284,7 +284,7 @@ fun CoupleQuizScreen(
             effectiveMode == GameMode.ONLINE ->
                 "Question ${onlineMyIndex + 1} of ${onlineState.questions.size} - answer about your partner"
             quizDone -> "Quiz finished"
-            phase == QuizPhase.PLAYER_ONE -> "$nameOne: question ${index + 1} of ${questions.size}"
+            phase == CoupleQuizPhase.PLAYER_ONE -> "$nameOne: question ${index + 1} of ${questions.size}"
             else -> "$nameTwo: question ${index + 1} of ${questions.size}"
         }
         CoupleSubMode.TRUTH_DARE -> "Truth or Dare - today's cards"
@@ -308,6 +308,19 @@ fun CoupleQuizScreen(
         onBack = onExit,
         onRematch = { resetQuiz() },
         onHome = onExit,
+        subtitle = when {
+            subMode == CoupleSubMode.TRUTH_DARE -> stringResource(R.string.games_truth_or_dare)
+            isQuizDone -> stringResource(R.string.games_quiz_complete)
+            effectiveMode == GameMode.ONLINE -> stringResource(
+                R.string.games_couple_question_of,
+                (onlineMyIndex ?: (onlineState.questions.size - 1)) + 1,
+                onlineState.questions.size,
+            )
+            else -> stringResource(R.string.games_couple_question_of, index + 1, questions.size)
+        },
+        onlineConnection = onlineConnection,
+        onRefresh = { resetQuiz() },
+        rematchEnabled = isQuizDone,
     ) {
         val colors = DuoPlayThemeTokens.colors
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -580,4 +593,4 @@ fun CoupleQuizScreen(
 }
 
 private enum class CoupleSubMode { QUIZ, TRUTH_DARE }
-private enum class QuizPhase { PLAYER_ONE, PLAYER_TWO }
+private enum class CoupleQuizPhase { PLAYER_ONE, PLAYER_TWO }

@@ -3,6 +3,8 @@ package com.duoplay.app.presentation.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.duoplay.app.core.util.ChatMessageMerge
+import com.duoplay.app.core.util.ChatUnread
+import com.duoplay.app.data.local.PreferencesStore
 import com.duoplay.app.domain.model.ChatMessage
 import com.duoplay.app.domain.repository.AuthRepository
 import com.duoplay.app.domain.repository.ChatRepository
@@ -35,6 +37,12 @@ data class ChatUiState(
      * false — the local chat works with the "local" bucket.
      */
     val needsPairing: Boolean = false,
+    /**
+     * True while the partner's user id is in the pair's Realtime
+     * presence channel (v1.19 Fix 1). False by default — online is
+     * only ever claimed on real presence data, never assumed.
+     */
+    val partnerOnline: Boolean = false,
 )
 
 /**
@@ -53,6 +61,7 @@ class ChatViewModel @Inject constructor(
     private val chatRepository: ChatRepository,
     private val pairingRepository: PairingRepository,
     private val authRepository: AuthRepository,
+    private val preferencesStore: PreferencesStore,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ChatUiState())
@@ -61,8 +70,61 @@ class ChatViewModel @Inject constructor(
     /** The live subscription; cancelled and restarted by [refresh]. */
     private var observeJob: Job? = null
 
+    /** The live presence subscription; restarted by [refresh]. */
+    private var presenceJob: Job? = null
+
+    /**
+     * Whether the Chat screen is currently in the foreground (set by
+     * the screen's ON_RESUME / ON_PAUSE). Read marking only happens
+     * while this is true: the ViewModel outlives the visible screen
+     * when the user navigates to Pairing from here, and a message
+     * arriving then must NOT be marked read — the user never saw it.
+     */
+    private var chatVisible: Boolean = false
+
+    /**
+     * The watermark already stored for this pair (see
+     * [markReadUpToCurrent]): kept so a DataStore write only happens
+     * when a newer message actually arrived, not on every emission.
+     */
+    private var lastMarkedReadEpochMs: Long = 0L
+
     init {
         refresh()
+    }
+
+    /**
+     * Marks the Chat screen visible or hidden (v1.19 Fix 1). Becoming
+     * visible marks everything currently loaded as read — the user
+     * just opened (or returned to) the chat, so the Home bell dot
+     * must clear.
+     */
+    fun setChatVisible(visible: Boolean) {
+        val wasVisible = chatVisible
+        chatVisible = visible
+        if (visible && !wasVisible) {
+            viewModelScope.launch { markReadUpToCurrent() }
+        }
+    }
+
+    /**
+     * Advances the per-pair chat-read watermark to the newest loaded
+     * message (v1.19 Fix 1, [ChatUnread.latestReadWatermark]). The
+     * watermark only moves forward, and a write only happens when it
+     * actually advances. A failed write is swallowed: the dot may
+     * show once more, but chat itself must never break over a
+     * bookkeeping write.
+     */
+    private suspend fun markReadUpToCurrent() {
+        val pairId = _state.value.pairId ?: return
+        val watermark = ChatUnread.latestReadWatermark(
+            _state.value.messages,
+            lastMarkedReadEpochMs,
+        )
+        if (watermark > lastMarkedReadEpochMs) {
+            lastMarkedReadEpochMs = watermark
+            runCatching { preferencesStore.setChatLastRead(pairId, watermark) }
+        }
     }
 
     /**
@@ -74,6 +136,7 @@ class ChatViewModel @Inject constructor(
      */
     fun refresh() {
         observeJob?.cancel()
+        presenceJob?.cancel()
         observeJob = viewModelScope.launch {
             // A fresh subscription supersedes any earlier send
             // failure: clear both together so the error and the kept
@@ -95,6 +158,12 @@ class ChatViewModel @Inject constructor(
                         (pair == null || pair.archivedAtEpochMs != null),
                 )
             }
+            // The watermark already stored for this pair, so the first
+            // mark after opening only writes when something newer
+            // arrived. (Re)starts from the stored value on every
+            // refresh: a new pair id means a fresh watermark.
+            lastMarkedReadEpochMs = preferencesStore.getChatLastRead(pairId)
+            startPresence(pair?.takeIf { it.archivedAtEpochMs == null }?.id)
             try {
                 chatRepository.observeMessages(pairId).collect { message ->
                     _state.update { current ->
@@ -103,6 +172,12 @@ class ChatViewModel @Inject constructor(
                             messages = ChatMessageMerge.merge(current.messages, message),
                         )
                     }
+                    // Live arrival while the user is looking at the
+                    // chat: it is read the moment it lands, so the
+                    // Home bell dot never lights for a message
+                    // already seen here. Gated on visibility (see
+                    // [setChatVisible]).
+                    if (chatVisible) markReadUpToCurrent()
                 }
                 // The live feed ended without an error. When there is
                 // no pair yet (needsPairing) that is expected — there is
@@ -132,6 +207,31 @@ class ChatViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    /**
+     * (Re)starts the live partner-presence subscription for [pairId]
+     * (v1.19 Fix 1; same shape as HomeViewModel). Only for a live
+     * pair: an archived pair has no partner to be online. A presence
+     * failure never fails the screen — the header just reads
+     * offline.
+     */
+    private fun startPresence(pairId: String?) {
+        val job = viewModelScope.launch {
+            if (pairId == null) {
+                _state.update { it.copy(partnerOnline = false) }
+                return@launch
+            }
+            runCatching {
+                pairingRepository.observePartnerOnline(pairId).collect { online ->
+                    _state.update { it.copy(partnerOnline = online) }
+                }
+            }.onFailure {
+                _state.update { it.copy(partnerOnline = false) }
+            }
+        }
+        presenceJob?.cancel()
+        presenceJob = job
     }
 
     /**

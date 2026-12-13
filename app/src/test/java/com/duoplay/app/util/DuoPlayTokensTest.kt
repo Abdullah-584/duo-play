@@ -129,6 +129,14 @@ class DuoPlayTokensTest {
     // ---- Documented dark-mode ratios ----
 
     @Test
+    fun darkHairlineBorderIs3A3157() {
+        // v1.18 redesign (spec §1): the dark hairline border is #3A3157.
+        assertEquals(0xFF3A3157L, DuoPlayPalette.HAIRLINE_DARK)
+        assertEquals(DuoPlayPalette.HAIRLINE_DARK, darkBrandColors().hairline)
+        assertEquals(DuoPlayPalette.LINE_LIGHT, lightBrandColors().hairline)
+    }
+
+    @Test
     fun darkModeDocumentedRatios() {
         assertEquals(
             16.08,

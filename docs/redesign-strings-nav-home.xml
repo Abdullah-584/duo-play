@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- UX Pilot redesign (v1.18) — new strings for the Nav / Home / Games library /
+     Game details slice. Fragment for the coordinator to merge into
+     res/values/strings.xml. Every name is prefixed duo_redesign_ and was
+     checked against the existing strings.xml (no duplicates). -->
+<resources>
+    <!-- Games library -->
+    <string name="duo_redesign_library">LIBRARY</string>
+    <string name="duo_redesign_games">Games</string>
+    <string name="duo_redesign_search_games">Search %1$d games</string>
+    <string name="duo_redesign_category_all">All</string>
+    <string name="duo_redesign_category_strategy">Strategy</string>
+    <string name="duo_redesign_category_words">Words</string>
+    <string name="duo_redesign_category_quiz">Quiz</string>
+    <string name="duo_redesign_category_quick">Quick</string>
+    <string name="duo_redesign_featured_this_week">Featured this week</string>
+    <string name="duo_redesign_all_games">All games</string>
+    <string name="duo_redesign_games_count">%1$d games</string>
+    <string name="duo_redesign_play">▶ Play</string>
+    <string name="duo_redesign_no_games_match">No games match your search</string>
+    <string name="duo_redesign_try_a_different_search">Try a different search or category.</string>
+
+    <!-- Game details -->
+    <string name="duo_redesign_game_details">Game details</string>
+    <string name="duo_redesign_share_game">Share game</string>
+    <string name="duo_redesign_share_game_chooser">Share this game</string>
+    <string name="duo_redesign_share_game_text">Play %1$s with me on DuoPlay! %2$s</string>
+    <string name="duo_redesign_two_players">2 players</string>
+    <string name="duo_redesign_about_minutes">About %1$d minutes for two players.</string>
+    <string name="duo_redesign_strict_turns">Strict turns</string>
+    <string name="duo_redesign_simultaneous_picks">Simultaneous picks</string>
+    <string name="duo_redesign_real_time">Real-time</string>
+    <string name="duo_redesign_duration_minutes">~%1$d min</string>
+    <string name="duo_redesign_choose_a_mode">Choose a mode</string>
+    <string name="duo_redesign_online_with_partner">Online with %1$s</string>
+    <string name="duo_redesign_online_with_your_partner">Online with your partner</string>
+    <string name="duo_redesign_invite_your_partner">Invite your partner</string>
+    <string name="duo_redesign_local_on_this_phone">Local on this phone</string>
+    <string name="duo_redesign_pass_the_phone">Pass the phone, one board</string>
+    <string name="duo_redesign_practice_vs_bot">Practice vs bot</string>
+    <string name="duo_redesign_choose_a_difficulty">Choose a difficulty</string>
+    <string name="duo_redesign_easy">Easy</string>
+    <string name="duo_redesign_medium">Medium</string>
+    <string name="duo_redesign_hard">Hard</string>
+    <string name="duo_redesign_best_of_value">Best of %1$d</string>
+    <string name="duo_redesign_start_online_match">▶ Start online match</string>
+    <string name="duo_redesign_start_local_match">▶ Start local match</string>
+    <string name="duo_redesign_start_practice_match">▶ Start practice match</string>
+
+    <!-- Home -->
+    <string name="duo_redesign_head_to_head">HEAD-TO-HEAD</string>
+    <string name="duo_redesign_player_one_mark">Player 1 · X</string>
+    <string name="duo_redesign_player_two_mark">Player 2 · O</string>
+    <string name="duo_redesign_rematch_partner">↻ Rematch %1$s</string>
+    <string name="duo_redesign_leads_by">%1$s leads by %2$d across %3$d matches</string>
+    <string name="duo_redesign_tied_across">All square across %1$d matches</string>
+    <string name="duo_redesign_no_matches_yet">No matches yet — play your first game</string>
+    <string name="duo_redesign_day_streak">day streak</string>
+    <string name="duo_redesign_hearts_this_week">Hearts this week</string>
+    <string name="duo_redesign_daily_tasks">Daily tasks</string>
+    <string name="duo_redesign_daily_tasks_count">%1$d/%2$d Daily tasks</string>
+    <string name="duo_redesign_hearts_left">+%1$d Hearts left</string>
+    <string name="duo_redesign_no_tasks_yet">No tasks yet</string>
+    <string name="duo_redesign_weekly_activity">Weekly activity</string>
+    <string name="duo_redesign_matches_count">%1$d matches</string>
+    <string name="duo_redesign_featured">Featured</string>
+    <string name="duo_redesign_all_games_link">All %1$d games</string>
+    <string name="duo_redesign_library_heading">Library</string>
+    <string name="duo_redesign_play_with_partner">▶ Play with %1$s</string>
+    <string name="duo_redesign_play_game">▶ Play</string>
+    <string name="duo_redesign_featured_pill">%1$s · Featured</string>
+    <string name="duo_redesign_minutes">%1$d min</string>
+    <string name="duo_redesign_open_chat">Open chat</string>
+    <string name="duo_redesign_open_profile">Open profile</string>
+    <string name="duo_redesign_open_hearts">Hearts balance</string>
+    <string name="duo_redesign_pair_now">Pair now</string>
+    <string name="duo_redesign_pair_again">Pair again</string>
+    <string name="duo_redesign_greeting_name">%1$s, %2$s</string>
+
+    <!-- Partner presence (strings only — no presence source exists in the
+         app yet, so no screen claims a partner is online or offline;
+         wire these when a presence source lands). -->
+    <string name="duo_redesign_partner_online">%1$s is online</string>
+    <string name="duo_redesign_partner_offline">%1$s is offline</string>
+</resources>

@@ -131,6 +131,15 @@ class LocalPairingRepository @Inject constructor(
         emit(myPair())
     }
 
+    /**
+     * Offline there is no remote partner to be online: both players
+     * share this phone, so presence is meaningless and the honest
+     * value is always false. Emits false once, like [observeMyPair].
+     */
+    override fun observePartnerOnline(pairId: String): Flow<Boolean> = flow {
+        emit(false)
+    }
+
     override fun generateInviteCode(random: kotlin.random.Random): String =
         com.duoplay.app.core.util.InviteCodeGenerator.generate(random)
 }

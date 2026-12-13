@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import com.duoplay.app.presentation.components.DuoPlayMotion
 import com.duoplay.app.presentation.components.PaperBoardCard
+import com.duoplay.app.presentation.components.markColorOn
 import com.duoplay.app.presentation.components.PlayerSide
 import com.duoplay.app.presentation.components.rememberAnimationsEnabled
 import com.duoplay.app.presentation.components.rememberGatedHaptics
@@ -73,8 +74,8 @@ fun GomokuScreen(
     // A corrupt snapshot restarts the game instead of crashing.
     var state by rememberSaveable(
         stateSaver = Saver(
-            save = { GameBoardSnapshot.encodeGomoku(it.value) },
-            restore = { mutableStateOf(GameBoardSnapshot.decodeGomoku(it) ?: engine.newGame()) },
+            save = { GameBoardSnapshot.encodeGomoku(it) },
+            restore = { GameBoardSnapshot.decodeGomoku(it) ?: engine.newGame() },
         ),
     ) { mutableStateOf(engine.newGame()) }
     var scoreOne by rememberSaveable { mutableStateOf(0) }
@@ -231,6 +232,11 @@ fun GomokuScreen(
         onBack = onExit,
         onRematch = { reset() },
         onHome = onExit,
+        bestOf = session.bestOf,
+        round = if (gameOver) null else scoreOne + scoreTwo + 1,
+        onlineConnection = onlineConnection,
+        onRefresh = { reset() },
+        rematchEnabled = gameOver,
     ) {
         val colors = DuoPlayThemeTokens.colors
         // Paper board card: P1 stones are filled coral discs, P2
@@ -288,6 +294,25 @@ fun GomokuScreen(
                                         colors.playerOne,
                                         radius = step * 0.42f,
                                         center = center,
+                                    )
+                                    // Small X in the readable mark colour,
+                                    // so a stone is never colour alone.
+                                    val mark = markColorOn(colors.playerOne)
+                                    val mr = step * 0.16f
+                                    val stroke = step * 0.07f
+                                    drawLine(
+                                        mark,
+                                        Offset(center.x - mr, center.y - mr),
+                                        Offset(center.x + mr, center.y + mr),
+                                        strokeWidth = stroke,
+                                        cap = StrokeCap.Round,
+                                    )
+                                    drawLine(
+                                        mark,
+                                        Offset(center.x + mr, center.y - mr),
+                                        Offset(center.x - mr, center.y + mr),
+                                        strokeWidth = stroke,
+                                        cap = StrokeCap.Round,
                                     )
                                 } else {
                                     drawCircle(

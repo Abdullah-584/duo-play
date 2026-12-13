@@ -70,6 +70,21 @@ fun connectFourWinningLine(board: List<List<PlayerId?>>): List<Pair<Int, Int>>? 
 private val FIVE_DIRECTIONS: List<Pair<Int, Int>> = FOUR_DIRECTIONS
 
 /**
+ * The row a Connect Four disc would land in if dropped in [column]
+ * (the lowest empty row, 0-based from the top), or null when the
+ * column is full or the board/column is out of range. Used for the
+ * dashed drop-preview circle (v1.18 redesign, spec §4.5).
+ */
+fun connectFourLandingRow(board: List<List<PlayerId?>>, column: Int): Int? {
+    if (board.size != 6 || board.any { it.size != 7 }) return null
+    if (column !in 0 until 7) return null
+    for (row in 5 downTo 0) {
+        if (board[row][column] == null) return row
+    }
+    return null
+}
+
+/**
  * The five winning cells of a Gomoku board (15 rows x 15 cols), or
  * null when nobody has won yet.
  */

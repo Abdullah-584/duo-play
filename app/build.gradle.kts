@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -37,7 +38,7 @@ val releaseKeyAlias = localProperties.getProperty("release.keyAlias", "")
 val releaseKeyPassword = localProperties.getProperty("release.keyPassword", "")
 val releaseStoreFile = when {
     releaseStoreFilePath.isBlank() -> null
-    java.io.File(releaseStoreFilePath).isAbsolute -> java.io.File(releaseStoreFilePath)
+    File(releaseStoreFilePath).isAbsolute -> File(releaseStoreFilePath)
     else -> rootProject.file(releaseStoreFilePath)
 }
 val hasReleaseSigning = releaseStoreFile != null && releaseStoreFile.exists() &&
@@ -55,7 +56,9 @@ if (!hasReleaseSigning) {
 
 android {
     namespace = "com.duoplay.app"
-    compileSdk = 36
+    // +1 (2026-12-11): hilt-navigation-compose 1.4.0 and lifecycle 2.11.0
+    // declare minCompileSdk 37, so compileSdk must be 37. targetSdk stays 36.
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.duoplay.app"
